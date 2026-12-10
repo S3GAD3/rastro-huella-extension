@@ -34,6 +34,7 @@
     <span id="detected" class="detected"></span>
     <label><input type="checkbox" id="optAvatars"> Cargar avatares</label>
     <label title="FxTwitter / vxTwitter (X/Twitter) reciben el identificador consultado"><input type="checkbox" id="optThird"> Fuentes de terceros</label>
+    <label title="Hudson Rock (infostealers), XposedOrNot y LeakCheck (filtraciones públicas). Reciben el correo o el usuario consultado. No se descargan contraseñas."><input type="checkbox" id="optLeaks"> Filtraciones e infostealers (terceros)</label>
     <label title="Correo → nombre, foto de perfil, portada y GAIA ID de la cuenta Google. Se ejecuta en una pestaña de fondo con la sesión de Google de este navegador: inicia sesión con una CUENTA DE INVESTIGACIÓN. Google registra la consulta en esa cuenta; el titular del correo no recibe aviso."><input type="checkbox" id="optGoogle"> Google por correo (sesión)</label>
     <label title="Busca hasta tres alias derivados del correo; no demuestra asociación"><input type="checkbox" id="optDerived"> Explorar alias del correo</label>
     <label title="Busca automáticamente hasta 5 identificadores descubiertos"><input type="checkbox" id="optAuto"> Pivoteo automático</label>
@@ -51,7 +52,7 @@
   <button data-tab="cor">Correlación</button>
   <button data-tab="fot">Fotos <span class="badge" id="cFot">0</span></button>
   <button data-tab="ext">Enriquecimiento</button>
-  <button data-tab="man">Pivotes manuales</button>
+  <button data-tab="man" class="tab-man">Comprobación manual <span class="badge warn" id="cMan">0</span></button>
   <button data-tab="trz">Trazabilidad <span class="badge" id="cTrz">0</span></button>
   <button data-tab="inf">Informe</button>
   <button data-tab="his">Historial</button>
@@ -63,19 +64,25 @@
   <p class="method-note">Encontrado indica una huella pública, no identidad acreditada. Los controles fallidos, bloqueos y respuestas ambiguas quedan indeterminados. </p>
   <!-- RESULTADOS -->
   <section class="tab active" id="tab-res">
+    <div class="tiles" id="filter" role="toolbar" aria-label="Filtrar resultados">
+      <button data-f="rel" class="active t-rel"><b id="cRel">0</b><span>Relevantes</span></button>
+      <button data-f="linked" class="t-linked" title="Cuentas con vínculo alto o medio con el objetivo"><b id="cLinked">0</b><span>Con vínculo</span></button>
+      <button data-f="alias" class="t-alias" title="Existe una cuenta con ese alias, pero nada la relaciona aún con el objetivo"><b id="cAlias">0</b><span>Solo alias</span></button>
+      <button data-f="info" class="t-info" title="Filtraciones, infostealers, archivo, dominio y aportaciones"><b id="cInfo">0</b><span>Inteligencia</span></button>
+      <button data-f="unknown" class="t-unknown" title="Bloqueos, sesión o respuestas ambiguas: requieren tu comprobación"><b id="cUnk">0</b><span>Requieren acción</span></button>
+      <button data-f="notfound" class="t-nf"><b id="cNF">0</b><span>No encontrados</span></button>
+      <button data-f="na" class="t-na"><b id="cNA">0</b><span>No aplica</span></button>
+      <button data-f="all" class="t-all"><b id="cAll">0</b><span>Todos</span></button>
+    </div>
     <div class="toolbar">
-      <div class="seg" id="filter">
-        <button data-f="linked">Vinculadas <span class="badge" id="cLinked">0</span></button>
-        <button data-f="rel" class="active">Relevantes</button>
-        <button data-f="found">Encontrados</button>
-        <button data-f="unknown">Indeterminados</button>
-        <button data-f="notfound">No encontrados</button>
-        <button data-f="na">No aplica</button>
-        <button data-f="all">Todos</button>
+      <div class="seg" id="view" role="group" aria-label="Vista">
+        <button data-v="cards" class="active">▦ Tarjetas</button>
+        <button data-v="table">☰ Tabla</button>
       </div>
       <div class="btnrow tight"><button id="tabAll" class="ghost tabbtn" hidden>⟳ Verificar bloqueados en pestaña</button>
       <input id="ftext" placeholder="Filtrar por texto…" spellcheck="false"></div>
     </div>
+    <div id="resultsTable" hidden></div>
     <div id="results" data-filter="rel"></div>
     <div id="empty" class="empty">
       <p><b>Introduce un identificador para empezar.</b></p>
@@ -109,6 +116,31 @@
 
   <!-- PIVOTES MANUALES -->
   <section class="tab" id="tab-man">
+    <div class="howto">
+      <b>Cómo incorporar lo que compruebas a mano</b>
+      <ol>
+        <li><b>Pendientes</b>: cada plataforma que no se pudo resolver sola. Prueba primero <b>⟳ Verificar en pestaña</b> (automático).</li>
+        <li>Si sigue sin resolverse, pulsa <b>Abrir</b>, revisa el perfil (con la sesión de investigación si hace falta) y pulsa <b>📷 Capturar</b>: la extensión lee la página, propone el resultado y guarda imagen, HTML y SHA-256.</li>
+        <li>En cualquier web: <b>clic derecho → «RASTRO HUELLA: añadir esta página a la investigación»</b> (o «añadir la selección como evidencia»). La captura llega a esta pestaña y se empareja sola con su resultado.</li>
+        <li>Si no hay nada que capturar, <b>✎ Registrar</b> deja constancia de tu valoración (existe / no existe / no concluyente) con nota.</li>
+      </ol>
+    </div>
+    <div class="panel">
+      <div class="phead"><h2>Pendientes de comprobación <span class="badge warn" id="cPend">0</span></h2>
+        <div class="btnrow tight"><button id="manTabAll" class="ghost tabbtn">⟳ Verificar todos los bloqueados en pestaña</button></div></div>
+      <div id="manPending"><p class="muted">Sin pendientes.</p></div>
+    </div>
+    <div class="panel">
+      <div class="phead"><h2>Capturas de página <span class="badge" id="cCap">0</span></h2>
+        <div class="btnrow tight"><button id="capPick" class="primary">📷 Capturar una pestaña abierta…</button></div></div>
+      <p class="muted">Imagen del área visible, HTML renderizado y SHA-256 de ambos. Las capturas que coinciden con un perfil pendiente se leen con el mismo intérprete que la verificación en pestaña y se proponen para aplicar con un clic.</p>
+      <div id="captures"><p class="muted">Sin capturas. Usa el botón o el menú contextual de cualquier web.</p></div>
+    </div>
+    <div class="panel">
+      <h2>Búsquedas manuales</h2>
+      <p class="muted">Enlaces que solo se abren al pulsarlos. Al abrir uno queda registrado; marca después si no dio resultado o añade el hallazgo. Todo figura en el informe como diligencia del investigador.</p>
+      <div id="manual"><p class="muted">Lanza una búsqueda para generar los enlaces.</p></div>
+    </div>
     <div class="panel">
       <h2>Documentar una mención pública de correo</h2>
       <p class="muted">Abre una búsqueda manual, revisa la fuente y pega el fragmento que contiene el correo. Se guarda como aportación del investigador, sin afirmar una captura automática de la web.</p>
@@ -117,7 +149,7 @@
         <textarea id="mentionText" required maxlength="12000" rows="4" placeholder="Fragmento literal que contiene el correo" aria-label="Fragmento de la fuente" style="width:100%;margin:10px 0"></textarea>
         <button type="submit" class="primary">Guardar mención en la sesión</button>
       </form>
-    </div><div id="manual"><p class="muted">Lanza una búsqueda para generar los enlaces.</p></div></section>
+    </div></section>
 
   <section class="tab" id="tab-ext">
     <div class="panel">
@@ -156,6 +188,7 @@
         <label>Agente / TIP / unidad<input id="rAgent" spellcheck="false"></label>
         <label class="full">Observaciones<textarea id="rNotes" rows="3"></textarea></label>
         <label class="check full"><input type="checkbox" id="rAnnex"> Incluir anexo técnico (campos completos y trazabilidad dentro del informe)</label>
+        <label class="check full"><input type="checkbox" id="rShots" checked> Incluir las imágenes de las capturas en el informe HTML</label>
       </div>
       <div class="btnrow">
         <button id="rGen" class="primary">Generar informe</button>
@@ -163,6 +196,12 @@
       </div>
       <div id="rHashBox" class="hashbox" hidden>
         <div><span class="muted">SHA-256 del informe TXT</span><code id="rHash"></code></div>
+        <div class="export-main">
+          <button id="rZip" class="primary">⬇ Paquete completo (ZIP)</button>
+          <label class="check"><input type="checkbox" id="rZipPhotos"> Incluir fotos de perfil (se descargan ahora)</label>
+          <span id="rZipState" class="muted" role="status"></span>
+        </div>
+        <p class="muted small">El paquete reúne informe TXT/HTML/JSON, CSV (entidades, relaciones, trazabilidad, comprobaciones manuales, capturas), evidencias JSON, imágenes y HTML de las capturas y un manifiesto con el SHA-256 de cada fichero.</p>
         <div class="btnrow">
           <button id="rTxt">Descargar TXT</button>
           <button id="rHtml">Descargar HTML</button>
@@ -172,6 +211,7 @@
           <button id="rCsvE">CSV entidades</button>
           <button id="rCsvR">CSV relaciones</button>
           <button id="rEvid" title="Respuestas originales de los positivos con su SHA-256">Evidencias (JSON)</button>
+          <button id="rCsvM" title="Valoraciones manuales y búsquedas manuales realizadas">CSV comprobaciones manuales</button>
           <button id="rCopy" class="ghost">Copiar resumen</button>
         </div>
       </div>
@@ -211,7 +251,20 @@
         <li><b class="s-unknown">INDETERMINADO</b>: bloqueo, login, límite de peticiones, respuesta ambigua o falso positivo detectado por el control. Compruébalo a mano.</li>
         <li><b class="s-notfound">NO ENCONTRADO</b>: la plataforma indica que no existe. No descarta cuentas con otro alias.</li>
         <li><b class="s-na">NO APLICA</b>: el identificador no cumple el formato que admite la plataforma.</li>
-        <li><b class="s-info">INFO</b>: datos técnicos (p. ej., servidores de correo del dominio).</li>
+        <li><b class="s-info">INFO / INTELIGENCIA</b>: datos que no son una cuenta: filtraciones, infostealers, capturas archivadas, dominio del correo, aportaciones manuales.</li>
+      </ul>
+      <h2>Comprobación manual (0.9)</h2>
+      <ul>
+        <li>Los resultados que necesitan tu intervención aparecen en <b>Requieren acción</b> (Resultados) y en la pestaña <b>Comprobación manual</b>, con botones para verificar en pestaña, abrir, capturar o registrar tu valoración.</li>
+        <li><b>Capturar</b>: guarda la imagen visible, el HTML y sus SHA-256. Si la URL coincide con un perfil pendiente, la extensión lo lee y propone el resultado; tú lo confirmas.</li>
+        <li><b>Menú contextual</b> en cualquier web: «añadir esta página a la investigación» o «añadir la selección como evidencia». El icono de la extensión muestra cuántas capturas esperan revisión.</li>
+        <li>Todo lo aportado a mano queda marcado como <b>manual</b> o <b>captura</b>, conserva el resultado automático previo y figura en el informe, los CSV y el paquete ZIP.</li>
+      </ul>
+      <h2>Fuentes nuevas en la 0.9</h2>
+      <ul>
+        <li><b>Correo</b>: Gravatar ampliado (perfil heredado con cuentas verificadas y sus alias), keys.openpgp.org (correo verificado), Microsoft (cuenta personal o Entra ID), Adobe, Chess.com, LastPass, Mail.ru, registro del dominio (RDAP) y TXT/SPF/DMARC.</li>
+        <li><b>Correo y usuario con «Filtraciones e infostealers»</b>: Hudson Rock, XposedOrNot y LeakCheck (terceros; nunca contraseñas).</li>
+        <li><b>Usuario</b>: Wikipedia/Wikimedia, Revolut, PayPal.me, Discord, Fansly, Mixcloud, Dailymotion, Medium, Spotify, Codeforces, Codewars, TryHackMe, HackerOne, Bugcrowd, Bitbucket, Gitea, FACEIT, Mastodon (masto.es, mastodon.online, mstdn.social, infosec.exchange), Gab, Truth Social y capturas archivadas en Wayback Machine. TikTok usa oEmbed si la página no trae datos; Tellonym y Snapchat leen más datos.</li>
       </ul>
       <h2>Vínculo con el objetivo</h2>
       <ul>
@@ -244,6 +297,44 @@
 </main>
 
 <iframe id="printFrame" title="Impresión" class="printframe"></iframe>
+
+<dialog id="verdictDlg" class="dlg">
+  <form method="dialog" id="verdictForm">
+    <h2 id="vdTitle">Registrar resultado</h2>
+    <p id="vdSub" class="muted"></p>
+    <div id="vdProposal"></div>
+    <fieldset class="verdicts">
+      <legend>Tu valoración</legend>
+      <label><input type="radio" name="vd" value="found"> <b class="s-found">Existe</b> la cuenta</label>
+      <label><input type="radio" name="vd" value="notfound"> <b class="s-notfound">No existe</b></label>
+      <label><input type="radio" name="vd" value="unknown"> <b class="s-unknown">No concluyente</b> (requiere sesión, privada…)</label>
+    </fieldset>
+    <label class="fl">URL comprobada <input id="vdUrl" type="url" placeholder="https://…"></label>
+    <label class="fl">Nota (qué viste, cuenta usada, observaciones) <textarea id="vdNote" rows="3" maxlength="4000"></textarea></label>
+    <div class="btnrow"><button value="save" class="primary" id="vdSave">Guardar valoración</button><button value="cancel" class="ghost" formnovalidate>Cancelar</button></div>
+  </form>
+</dialog>
+
+<dialog id="tabDlg" class="dlg wide">
+  <form method="dialog">
+    <h2>Capturar una pestaña abierta</h2>
+    <p class="muted" id="tdHint">Elige la pestaña. Se mostrará un instante para capturar su imagen y volverás aquí.</p>
+    <div id="tdList" class="tdlist"></div>
+    <div class="btnrow"><button value="cancel" class="ghost">Cerrar</button></div>
+  </form>
+</dialog>
+
+<dialog id="findDlg" class="dlg">
+  <form method="dialog" id="findForm">
+    <h2>Añadir hallazgo</h2>
+    <p id="fdSub" class="muted"></p>
+    <label class="fl">Consulta <select id="fdQuery"></select></label>
+    <label class="fl">Plataforma o título <input id="fdTitle" maxlength="200" placeholder="p. ej. Wallapop, foro, documento PDF"></label>
+    <label class="fl">URL <input id="fdUrl" type="url" placeholder="https://…"></label>
+    <label class="fl">Nota o fragmento literal <textarea id="fdNote" rows="4" maxlength="12000"></textarea></label>
+    <div class="btnrow"><button value="save" class="primary">Añadir a la sesión</button><button value="cancel" class="ghost" formnovalidate>Cancelar</button></div>
+  </form>
+</dialog>
 
 <script type="module" src="js/ui.js"></script>
 <footer class="signature">Creado por S3GAD3</footer>

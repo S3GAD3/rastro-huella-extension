@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "RASTRO · HUELLA",
   "short_name": "RASTRO HUELLA",
-  "version": "0.8.1",
-  "description": "Kit RASTRO · Huella digital: localiza cuentas por nombre de usuario o correo en fuentes abiertas, con trazabilidad e informe con hash.",
+  "version": "0.9.0",
+  "description": "Kit RASTRO · Huella digital: localiza cuentas por nombre de usuario o correo en fuentes abiertas, con capturas, trazabilidad e informe con hash.",
   "author": "S3GAD3 · Kit RASTRO",
   "minimum_chrome_version": "116",
   "action": {
@@ -31,7 +31,7 @@
     "scripting"
   ],
   "host_permissions": [
-    "https://*/*"
+    "<all_urls>"
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'"

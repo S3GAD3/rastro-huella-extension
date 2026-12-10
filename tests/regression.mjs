@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {isEmail} from '../extension/js/util.js';
-import {parseInput,parseQuery,state,newSession,computeConfidence,runQuery,allSources} from '../extension/js/engine.js';
-import {SOURCES_USER,SOURCES_EMAIL,tabParse} from '../extension/js/sources.js';
+import {isEmail} from '../js/util.js';
+import {parseInput,parseQuery,state,newSession,computeConfidence,runQuery,allSources,serializeSession} from '../js/engine.js';
+import {SOURCES_USER,SOURCES_EMAIL,tabParse} from '../js/sources.js';
 const response=(data,status=200,url='https://example.org')=>({status,json:()=>data,text:JSON.stringify(data),url});
 test('Entrada y deduplicación',()=>{
  assert.equal(isEmail('a..b@example.org'),false);assert.equal(isEmail('a@-example.org'),false);
@@ -51,7 +51,7 @@ test('Controles inconclusos y positivos falsos se rechazan',async()=>{
  const q=await runQuery({type:'username',value:'demo'},'test');assert.equal(q.results[0].status,expected);
  }}finally{s.check=orig;}
 });
-import {createRequester} from '../extension/js/http.js';
+import {createRequester} from '../js/http.js';
 test('HTTP 429 frena nuevas peticiones del mismo dominio',async()=>{
  const original=globalThis.fetch;let calls=0;
  globalThis.fetch=async()=>{calls++;return new Response('limit',{status:429});};
@@ -72,7 +72,7 @@ test('El control negativo en pestaña distingue el 404 del bloqueo',()=>{
  assert.equal(tabParse(s,{url:s.profileUrl('demo'),title:'404 Not Found',html:''},'demo').status,'notfound');
  assert.equal(tabParse(s,{url:s.profileUrl('demo'),title:'404 Not Found',html:'',challenge:true},'demo').status,'unknown');
 });
-import {searchPublicEmail,validateMention,emailBudget} from '../extension/js/email.js';
+import {searchPublicEmail,validateMention,emailBudget} from '../js/email.js';
 test('Paginación encuentra coincidencia después de cinco candidatos',async()=>{
  const calls=[];const r=await searchPublicEmail('github','a@example.org',{settings:{emailLimit:10},req:async url=>{
  calls.push(url);const u=new URL(url);
@@ -116,7 +116,7 @@ test('Los datos DNS se mantienen en la ficha del motor',async()=>{
  state.session=newSession();state.controller=new AbortController();state.settings={...state.settings,avatars:false,disabled:allSources().filter(x=>x.id!=='e-domain').map(x=>x.id)};
  try{const q=await runQuery({type:'email',value:'a@example.org'},'test');assert.equal(q.results[0].status,'info');assert.ok(q.results[0].profile);assert.equal(q.results[0].pivots.length,0);}finally{globalThis.fetch=original;}
 });
-import {buildCsvEntities,buildCsvRelations,profileFields} from '../extension/js/report.js';
+import {buildCsvEntities,buildCsvRelations,profileFields} from '../js/report.js';
 test('Exportaciones diferencian correo publicado y mención manual',()=>{
  state.session=newSession();state.session.queries=[{id:'Q1',type:'email',value:'a@example.org',results:[
  {source:'e-github-users',name:'GitHub',query:'Q1',status:'found',evidenceType:'Correo público exacto',basis:'Campo público exacto',profile:{url:'https://github.com/demo',emails:['a@example.org']}},
@@ -125,7 +125,7 @@ test('Exportaciones diferencian correo publicado y mención manual',()=>{
  assert.match(buildCsvRelations(),/publica_correo/);assert.doesNotMatch(buildCsvRelations(),/registrado_en/);
  assert.ok(profileFields({}, {evidenceType:'Infraestructura'}).some(([k,v])=>k==='Tipo de evidencia'&&v==='Infraestructura'));
 });
-import {providerRows,requestProvider,ENDPOINT} from '../extension/js/enrichment.js';
+import {providerRows,requestProvider,ENDPOINT} from '../js/enrichment.js';
 test('Proveedor: normaliza campos y distingue negativos sin confirmar identidad',()=>{
  const rows=providerRows([{module:'demo',spec_format:[{key:'username',value:'demo'},{key:'profile_url',value:'https://example.org/demo'}],data:{registered:true,email:'a@example.org',password:'secret'}},{module:'absent',data:{registered:false}}]);
  assert.equal(rows[0].profile.username,'demo');assert.equal(rows[0].profile.extra.password,undefined);assert.equal(rows[1].negative,true);
@@ -153,10 +153,10 @@ test('Alias derivado no eleva confianza respecto al correo',()=>{
 });
 
 /* ---------- 0.8.0: Google, Facebook, X, fotos y ZIP ---------- */
-import {parseGooglePeople,googlePhotoHiRes,GOOGLE_SOURCE} from '../extension/js/google.js';
-import {facebookParse,xTabParse} from '../extension/js/social.js';
-import {zipStore,crc32} from '../extension/js/zip.js';
-import {photoItems,activeSources} from '../extension/js/engine.js';
+import {parseGooglePeople,googlePhotoHiRes,GOOGLE_SOURCE} from '../js/google.js';
+import {facebookParse,xTabParse} from '../js/social.js';
+import {zipStore,crc32} from '../js/zip.js';
+import {photoItems,activeSources} from '../js/engine.js';
 const GJ={people:{'111':{personId:'111',metadata:{bestDisplayName:{displayName:'Ana Pérez'},identityInfo:{sourceIds:[{container:'PROFILE',id:'111222333444555666777',lastUpdated:'2024-03-01T10:00:00.000Z'}]}},
  photo:[{url:'https://lh3.googleusercontent.com/a-/ABC=s100'}],coverPhoto:[{imageUrl:'https://lh3.googleusercontent.com/cover1'}],inAppReachability:[{appType:'BABEL',status:'REACHABLE'}]}},
  matches:[{lookupId:'ana@example.org',personId:['111']}]};
@@ -219,7 +219,7 @@ test('Fotos: avatares y portadas sin duplicados; ZIP válido',()=>{
 });
 
 /* ---------- 0.8.1: Instagram con comprobación de la página del perfil ---------- */
-import {instagramPageParse} from '../extension/js/social.js';
+import {instagramPageParse} from '../js/social.js';
 const IGP=`<html><head><title>Instagram</title><meta property="og:title" content="Ana Pérez (@ana.perez) • Instagram photos and videos"><meta property="og:description" content="1,234 Followers, 56 Following, 78 Posts - See Instagram photos and videos from Ana Pérez (@ana.perez)"><meta property="og:image" content="https://scontent.cdninstagram.com/p.jpg"></head><body>"page_id":"profilePage_987654321"</body></html>`;
 test('Instagram: si la API dice 404 pero la página muestra el perfil, se encuentra',async()=>{
  const s=SOURCES_USER.find(s=>s.id==='instagram');
@@ -241,4 +241,154 @@ test('Instagram en pestaña: título renderizado y página inexistente',()=>{
  assert.equal(tabParse(s,{url:'https://www.instagram.com/ana.perez/',title:'Ana Pérez (@ana.perez) • Instagram photos and videos',html:'<title>x</title>'},'ana.perez').status,'found');
  assert.equal(tabParse(s,{url:'https://www.instagram.com/zqabc/',title:'Page not found • Instagram',html:''},'zqabc').status,'notfound');
  assert.equal(tabParse(s,{url:'https://www.instagram.com/accounts/login/?next=x',title:'Login • Instagram',html:''},'ana.perez').status,'unknown');
+});
+
+/* ---------- 0.9.0: fuentes nuevas, comprobación manual, capturas y exportación ---------- */
+import {md5,isFreemail} from '../js/util.js';
+import {txtInsights} from '../js/sources-extra.js';
+import {applyVerdict,undoVerdict,matchCapture,readCapture,addManualFinding,setManualCheck,normProfileUrl,registerCapture,originOf} from '../js/manual.js';
+import {buildTxt,buildCsvManual,buildCsvCaptures,reportModel} from '../js/report.js';
+import {isBlocked} from '../js/engine.js';
+const E=id=>SOURCES_EMAIL.find(s=>s.id===id), Us=id=>SOURCES_USER.find(s=>s.id===id);
+const route=map=>({settings:{},req:async(url,opts={})=>{for(const [k,v] of map){if(url.includes(k)){const r=typeof v==='function'?v(url,opts):v;return {url,ts:'2026-01-01T00:00:00Z',sha256:'x',...r,json:()=>{try{return JSON.parse(r.text)}catch{return null}}};}}return {url,status:404,text:'',json:()=>null};}});
+const J=(o,status=200)=>({status,text:typeof o==='string'?o:JSON.stringify(o)});
+const PGP=`-----BEGIN PGP PUBLIC KEY BLOCK-----
+Comment: prueba
+
+xjMEZVPxABYJKwYBBAHaRw8BAQdAAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBka
+GxwdHh/NIkFuYSBQw6lyZXogPGFuYS5wZXJlekBleGFtcGxlLm9yZz4=
+=AbCd
+-----END PGP PUBLIC KEY BLOCK-----`;
+
+test('0.9 · MD5 para Gravatar heredado y lista de correo gratuito',()=>{
+ assert.equal(md5(''),'d41d8cd98f00b204e9800998ecf8427e');assert.equal(md5('The quick brown fox jumps over the lazy dog'),'9e107d9d372bb6826bd81d3542a419d6');
+ assert.ok(isFreemail('gmail.com'));assert.ok(isFreemail('mailinator.com'));assert.ok(!isFreemail('guardiacivil.es'));
+});
+test('0.9 · Gravatar por correo: perfil heredado aporta cuentas verificadas y alias',async()=>{
+ const legacy={entry:[{preferredUsername:'anaperez',displayName:'Ana P.',currentLocation:'Madrid',accounts:[{shortname:'twitter',domain:'twitter.com',username:'ana_p',url:'https://twitter.com/ana_p'}]}]};
+ const r=await E('e-gravatar').check('Ana.Perez@example.org',route([['api.gravatar.com',J({},404)],['gravatar.com/'+md5('ana.perez@example.org')+'.json',J(legacy)]]));
+ assert.equal(r.status,'found');assert.equal(r.profile.location,'Madrid');assert.equal(r.profile.extra['Hash MD5'],md5('ana.perez@example.org'));
+ assert.ok(r.profile.handles.some(h=>h.handle==='ana_p'));assert.ok(r.profile.handles.some(h=>h.platform==='Gravatar'&&h.handle==='anaperez'));
+ assert.equal(r.evidenceType,'Perfil Gravatar asociado al correo');assert.equal(r.proofs.length,1);
+ assert.equal((await E('e-gravatar').check('a@example.org',route([['api.gravatar.com',J({},404)]]))).status,'notfound');
+});
+test('0.9 · keys.openpgp.org: correo verificado, huella y fecha de la clave',async()=>{
+ const r=await E('e-openpgp').check('ana.perez@example.org',route([['keys.openpgp.org',{status:200,text:PGP}]]));
+ assert.equal(r.status,'found');assert.equal(r.evidenceType,'Correo verificado por el directorio de claves');
+ assert.equal(r.profile.extra['Huella (fingerprint)'],'F2EE5066A29BC8096452A62286CB25BAD4B65A0C');assert.equal(r.profile.created,'2023-11-14T22:13:20.000Z');
+ assert.equal(r.profile.displayName,'Ana Pérez');assert.deepEqual(r.profile.emails,['ana.perez@example.org']);
+ assert.equal((await E('e-openpgp').check('x@example.org',route([]))).status,'notfound');
+});
+test('0.9 · Microsoft: cuenta personal, ausencia, limitación y bloqueo',async()=>{
+ const s=E('e-microsoft');
+ const r=await s.check('a@example.org',route([['microsoftonline',J({IfExistsResult:5,ThrottleStatus:0,EstsProperties:{DomainType:2},Credentials:{HasPassword:true}})]]));
+ assert.equal(r.status,'found');assert.match(r.profile.extra['Clase de cuenta'],/Personal/);assert.equal(r.evidenceType,'Indicio de registro');
+ assert.equal((await s.check('a@example.org',route([['microsoftonline',J({IfExistsResult:1})]]))).status,'notfound');
+ assert.equal((await s.check('a@example.org',route([['microsoftonline',J({IfExistsResult:0,ThrottleStatus:1})]]))).status,'unknown');
+ await assert.rejects(s.check('a@example.org',route([['microsoftonline',J({IfExistsResult:0},429)]])),/429/);
+});
+test('0.9 · Adobe, Chess.com, LastPass y Mail.ru interpretan solo respuestas explícitas',async()=>{
+ assert.equal((await E('e-adobe').check('a@example.org',route([['adobe.com',J([{type:'individual',status:{code:'active'}}])]]))).status,'found');
+ assert.equal((await E('e-adobe').check('a@example.org',route([['adobe.com',J([])]]))).status,'notfound');
+ assert.equal((await E('e-chesscom').check('a@example.org',route([['chess.com',J({isEmailAvailable:false})]]))).status,'found');
+ assert.equal((await E('e-lastpass').check('a@example.org',route([['lastpass.com',{status:200,text:'ok'}]]))).status,'notfound');
+ assert.equal((await E('e-lastpass').check('a@example.org',route([['lastpass.com',{status:200,text:'<html>'}]]))).status,'unknown');
+ assert.ok(E('e-mailru').valid.test('x@mail.ru'));assert.ok(!E('e-mailru').valid.test('x@gmail.com'));
+});
+test('0.9 · Filtraciones e infostealers: inteligencia de terceros, sin contraseñas y desactivadas por defecto',async()=>{
+ const xr=await E('e-xposedornot').check('a@example.org',route([['check-email',J({breaches:[['Adobe','LinkedIn']]})],['breach-analytics',J({ExposedBreaches:{breaches_details:[{breach:'Adobe',xposed_date:'2013',domain:'adobe.com',xposed_data:'Email addresses;Passwords'}]}})]]));
+ assert.equal(xr.status,'info');assert.equal(xr.evidenceType,'Exposición en filtraciones');assert.match(xr.profile.bio,/Adobe, LinkedIn/);assert.equal(xr.profile.created,'2013-01-01');
+ assert.equal((await E('e-xposedornot').check('a@example.org',route([['check-email',J({Error:'Not found'},404)]]))).status,'notfound');
+ const hr=await E('e-hudsonrock').check('a@example.org',route([['hudsonrock',J({message:'This email address is associated with a computer that was infected',stealers:[{date_compromised:'2024-02-01T00:00:00.000Z',stealer_family:'RedLine',computer_name:'DESKTOP-1',top_passwords:['s3cr3t****'],top_logins:['a***@example.org']}],total_user_services:4})]]));
+ assert.equal(hr.status,'info');assert.equal(hr.evidenceType,'Exposición en infostealer');assert.doesNotMatch(JSON.stringify(hr),/s3cr3t/);assert.match(hr.profile.extra['Equipo 1'],/RedLine/);
+ assert.equal((await E('e-leakcheck').check('a@example.org',route([['leakcheck',J({success:true,found:2,fields:['username'],sources:[{name:'Canva.com',date:'2019-05'}]})]]))).status,'info');
+ assert.equal((await E('e-leakcheck').check('a@example.org',route([['leakcheck',J({success:false,error:'Not found'})]]))).status,'notfound');
+ const saved={...state.settings};
+ try{state.settings={...state.settings,disabled:[],leaks:false};assert.ok(!activeSources('email').some(s=>s.leaks));assert.ok(!activeSources('username').some(s=>s.leaks));
+ state.settings.leaks=true;assert.ok(activeSources('email').some(s=>s.id==='e-hudsonrock'));assert.ok(activeSources('username').some(s=>s.id==='hudsonrock'));}finally{state.settings=saved;}
+});
+test('0.9 · Dominio: RDAP omite correo gratuito y marca dominios recientes; TXT revela servicios',async()=>{
+ assert.equal((await E('e-rdap').check('a@gmail.com',route([]))).status,'na');
+ const recent=new Date(Date.now()-20*86400000).toISOString();
+ const r=await E('e-rdap').check('a@example.org',route([['rdap.org',J({ldhName:'EXAMPLE.ORG',events:[{eventAction:'registration',eventDate:recent}],entities:[{roles:['registrar'],vcardArray:['vcard',[['fn',{},'text','Registrador SA']]]}]})]]));
+ assert.equal(r.status,'info');assert.equal(r.profile.extra['Dominio reciente (<180 días)'],'Sí');assert.equal(r.profile.extra['Registrador'],'Registrador SA');
+ const t=txtInsights(['"v=spf1 include:_spf.google.com include:mailgun.org ~all"','"MS=ms12345678"','"facebook-domain-verification=abc"']);
+ assert.deepEqual(t.includes,['_spf.google.com','mailgun.org']);assert.ok(t.services.includes('Microsoft 365'));assert.ok(t.services.includes('Meta / Facebook Business'));
+ const d=await E('e-domain').check('a@example.org',route([['type=MX',J({Status:0,Answer:[{type:15,data:'10 mx.example.org.'}]})],['_dmarc',J({Status:0,Answer:[{type:16,data:'"v=DMARC1; p=reject"'}]})],['type=TXT',J({Status:0,Answer:[{type:16,data:'"MS=ms1"'}]})]]));
+ assert.equal(d.status,'info');assert.equal(d.profile.extra['Servicios verificados (TXT)'],'Microsoft 365');assert.match(d.profile.extra['DMARC'],/p=reject/);
+});
+test('0.9 · Usuario: Wikimedia, Revolut, Discord, Mixcloud y Wayback',async()=>{
+ const w=await Us('wikimedia').check('Demo_user',route([['meta.wikimedia.org',J({query:{globaluserinfo:{name:'Demo user',home:'eswiki',registration:'2012-03-04T00:00:00Z',editcount:42,merged:[{wiki:'eswiki',url:'https://es.wikipedia.org',editcount:40}]}}})]]));
+ assert.equal(w.status,'found');assert.equal(w.profile.username,'Demo_user');assert.match(w.profile.url,/es\.wikipedia\.org\/wiki\/User:Demo_user/);
+ assert.equal((await Us('wikimedia').check('zq',route([['meta.wikimedia.org',J({query:{globaluserinfo:{missing:''}}})]]))).status,'notfound');
+ const rv=await Us('revolut').check('demouser',route([['revolut.me',J({firstName:'Ana',lastName:'P.',username:'demouser',avatar:'https://img.revolut.example/a.jpg'})]]));
+ assert.equal(rv.status,'found');assert.equal(rv.profile.displayName,'Ana P.');
+ assert.equal((await Us('discord').check('demouser',route([['discord.com',J({taken:true})]]))).status,'found');
+ assert.equal((await Us('discord').check('demouser',route([['discord.com',J({taken:false})]]))).status,'notfound');
+ assert.equal((await Us('mixcloud').check('demouser',route([['api.mixcloud.com',J({username:'demouser',name:'Demo',city:'Bilbao'})]]))).profile.location,'Bilbao');
+ const wb=await Us('wayback').check('demouser',route([['twitter.com',J({archived_snapshots:{closest:{available:true,status:'200',timestamp:'20150301000000',url:'http://web.archive.org/web/20150301000000/https://twitter.com/demouser'}}})],['archive.org',J({archived_snapshots:{}})]]));
+ assert.equal(wb.status,'info');assert.equal(wb.profile.created,'2015-03-01');assert.ok(Object.values(wb.profile.extra).some(v=>/^https:\/\/web\.archive\.org/.test(v||'')));
+});
+test('0.9 · TikTok recurre a oEmbed si la página está bloqueada',async()=>{
+ const s=Us('tiktok');
+ const ok=await s.check('demo.user',route([['/oembed',J({author_url:'https://www.tiktok.com/@demo.user',author_name:'Demo'})],['tiktok.com/@',{status:403,text:''}]]));
+ assert.equal(ok.status,'found');assert.equal(ok.profile.displayName,'Demo');
+ assert.equal((await s.check('demo.user',route([['/oembed',J({author_url:'https://www.tiktok.com/@otra'})],['tiktok.com/@',{status:403,text:''}]]))).status,'unknown');
+});
+test('0.9 · Snapchat lee __NEXT_DATA__',async()=>{
+ const html=`<title>Demo (@demouser) | Snapchat</title><script id="__NEXT_DATA__" type="application/json">${JSON.stringify({props:{pageProps:{userProfile:{$case:'publicProfileInfo',publicProfileInfo:{username:'demouser',title:'Demo Snap',bio:'hola',subscriberCount:'1200',snapcodeImageUrl:'https://app.snapchat.com/web/deeplink/snapcode?username=demouser'}}}}})}</script>`;
+ const r=await Us('snapchat').check('demouser',{req:async url=>({status:200,url,text:html,redirected:false})});
+ assert.equal(r.status,'found');assert.equal(r.profile.displayName,'Demo Snap');assert.equal(r.profile.followers,'1200');
+});
+test('0.9 · Valoración manual: conserva el resultado automático, deja traza y se puede deshacer',()=>{
+ state.session=newSession();
+ const r={source:'instagram',name:'Instagram',cat:'Redes sociales',status:'unknown',reason:'HTTP 429',query:'Q1',profileUrl:'https://www.instagram.com/demo/'};
+ state.session.queries=[{id:'Q1',type:'username',value:'demo',results:[r]}];
+ const nr=applyVerdict(r,{verdict:'found',note:'Visto con cuenta de investigación'});
+ assert.equal(nr.status,'found');assert.equal(nr.autoResult.status,'unknown');assert.equal(nr.manualVerdict.note,'Visto con cuenta de investigación');
+ assert.equal(nr.evidenceType,'Comprobación manual del investigador');assert.equal(originOf(nr),'manual');
+ assert.equal(state.session.trace.at(-1).method,'MANUAL');assert.ok(!isBlocked(nr));
+ assert.match(buildTxt(new Date().toISOString(),{},false),/E\. COMPROBACIONES DEL INVESTIGADOR[\s\S]*Visto con cuenta de investigación/);
+ assert.match(buildCsvEntities(),/manual;Existe;Visto con cuenta/);
+ const back=undoVerdict(nr);assert.equal(back.status,'unknown');assert.equal(back.reason,'HTTP 429');assert.equal(back.manualVerdict,undefined);
+ assert.throws(()=>applyVerdict(back,{verdict:'tal vez'}));
+});
+const IGPAGE=`<html><head><title>Ana Pérez (@demo) • Instagram photos and videos</title><meta property="og:title" content="Ana Pérez (@demo) • Instagram photos and videos"><meta property="og:image" content="https://scontent.cdninstagram.com/p.jpg"></head></html>`;
+test('0.9 · Captura: se empareja con el perfil pendiente, se lee y se aplica con su hash',()=>{
+ state.session=newSession();
+ const r={source:'instagram',name:'Instagram',cat:'Redes sociales',status:'unknown',reason:'HTTP 429',query:'Q1',profileUrl:'https://www.instagram.com/demo/'};
+ const other={source:'github',name:'GitHub',status:'notfound',query:'Q1',profileUrl:'https://github.com/demo'};
+ state.session.queries=[{id:'Q1',type:'username',value:'demo',results:[r,other]}];
+ const cap={id:'C-1',ts:'2026-12-10T20:00:00.000Z',url:'https://instagram.com/demo',title:'Ana Pérez (@demo) • Instagram photos and videos',html:IGPAGE,sha256Html:'a'.repeat(64),sha256Img:'b'.repeat(64),via:'menú contextual'};
+ registerCapture(cap);assert.equal(state.session.captures.length,1);assert.equal(state.session.captures[0].html,undefined);
+ const m=matchCapture(cap);assert.equal(m[0].r,r);assert.equal(m.length,1);
+ const prop=readCapture(cap,m[0]);assert.equal(prop.status,'found');assert.equal(prop.profile.displayName,'Ana Pérez');
+ const nr=applyVerdict(r,{verdict:'found',capture:cap,profile:prop.profile});
+ assert.equal(nr.captureId,'C-1');assert.equal(nr.responseSha256,'a'.repeat(64));assert.equal(originOf(nr),'capture');assert.equal(state.session.captures[0].status,'aplicada');
+ assert.equal(nr.evidence.body,IGPAGE);
+ assert.match(buildCsvCaptures(),/C-1;2026-12-10T20:00:00.000Z;menú contextual;aplicada/);
+ assert.match(buildTxt(new Date().toISOString(),{},false),/F\. CAPTURAS DE PÁGINA APORTADAS[\s\S]*SHA-256 imagen: b{64}/);
+ const ser=JSON.stringify(serializeSession());assert.doesNotMatch(ser,/Instagram photos and videos<\/title>/);
+});
+test('0.9 · Búsquedas manuales y hallazgos aportados figuran en las exportaciones',()=>{
+ state.session=newSession();state.session.queries=[{id:'Q1',type:'email',value:'a@example.org',results:[]}];
+ setManualCheck('Q1','Google (literal)','https://www.google.com/search?q=x','abierto');
+ const c=setManualCheck('Q1','Google (literal)',null,'sin_resultado','nada relevante');assert.ok(c.opened);assert.equal(c.status,'sin_resultado');
+ const f=addManualFinding('Q1',{title:'Milanuncios',url:'https://www.milanuncios.com/anuncio/1',note:'Anuncio con el correo',via:'Búsqueda manual «Google»'});
+ assert.equal(f.status,'info');assert.equal(originOf(f),'manual');
+ assert.throws(()=>addManualFinding('Q1',{url:'javascript:alert(1)'}));
+ const csv=buildCsvManual();assert.match(csv,/busqueda_manual;Q1;a@example.org;Google \(literal\);Revisado · sin resultados;nada relevante/);
+ assert.equal(reportModel().checks.length,1);
+});
+test('0.9 · Normalización de URL de perfil para emparejar capturas',()=>{
+ assert.equal(normProfileUrl('https://www.instagram.com/Demo/'),normProfileUrl('https://instagram.com/demo'));
+ assert.equal(normProfileUrl('https://forocoches.com/foro/member.php?username=Pepe&x=1'),'forocoches.com/foro/member.php?username=pepe');
+ assert.notEqual(normProfileUrl('https://x.com/demo'),normProfileUrl('https://x.com/demo2'));
+});
+test('0.9 · Fuentes sin perfil navegable no se ofrecen para verificar en pestaña',()=>{
+ state.session=newSession();state.session.queries=[{id:'Q1',type:'username',value:'demo',results:[]}];
+ assert.ok(!isBlocked({source:'hudsonrock',status:'unknown',reason:'HTTP 403',query:'Q1',profileUrl:'https://www.hudsonrock.com/free-tools'}));
+ assert.ok(isBlocked({source:'instagram',status:'unknown',reason:'HTTP 403',query:'Q1',profileUrl:'https://www.instagram.com/demo/'}));
+ const ids=allSources().map(s=>s.id);assert.equal(new Set(ids).size,ids.length);
+ assert.ok(SOURCES_USER.length>=100);assert.ok(SOURCES_EMAIL.length>=27);
 });

@@ -1,4 +1,4 @@
-# RASTRO · HUELLA 0.10.1
+# RASTRO · HUELLA 0.10.2
 
 **Huella digital por nombre de usuario y correo electrónico · Kit RASTRO**
 Creado por **S3GAD3** · Licencia [MIT](#licencia)
@@ -12,7 +12,7 @@ Extensión de navegador (Manifest V3, Chrome y Edge) para investigar en fuentes 
 ## Índice
 
 1. [Qué hace](#qué-hace)
-2. [Novedades de la 0.10.1 y 0.10.0](#novedades-de-la-0101)
+2. [Novedades de la 0.10.2, 0.10.1 y 0.10.0](#novedades-de-la-0102)
 3. [Instalación y actualización](#instalación-y-actualización)
 4. [Uso rápido](#uso-rápido)
 5. [Cómo leer los resultados](#cómo-leer-los-resultados)
@@ -38,6 +38,14 @@ Extensión de navegador (Manifest V3, Chrome y Edge) para investigar en fuentes 
 - **Exporta** un informe TXT/HTML/JSON con hash, CSV y un paquete ZIP con un manifiesto de hashes.
 
 ---
+
+## Novedades de la 0.10.2
+
+**Instagram vuelve a aparecer (corrección).** En la 0.10.1, Instagram podía quedar oculto en «Sin resultado» aunque la cuenta existiera. Pasaba cuando el navegador tenía la sesión de Instagram abierta pero Chrome no adjuntaba sus cookies a las peticiones de la extensión: Instagram respondía como a un anónimo y la extensión lo tomaba por «no encontrado».
+- Un «usuario vacío» en una consulta directa ya no es nunca «no encontrado».
+- Con sesión de Instagram, la consulta se repite **automáticamente desde una pestaña de fondo de instagram.com**, como si la hiciera la propia web. Solo esa respuesta, con sesión, o un 404 de la API cuentan como «no encontrado».
+- El ID numérico solo se acepta si aparece emparejado con el usuario consultado. Un ID suelto podía ser el de la cuenta con la que navegas y se descarta.
+- Instagram ya no se descarta nunca por el control de contraste. Además, los descartes de fuentes dejan de guardarse entre sesiones: una fuente descartada antes vuelve a consultarse.
 
 ## Novedades de la 0.10.1
 
@@ -117,9 +125,9 @@ Extensión de navegador (Manifest V3, Chrome y Edge) para investigar en fuentes 
 
 ## Instalación y actualización
 
-1. Descomprime `RASTRO-HUELLA-v0.10.1.zip`.
+1. Descomprime `RASTRO-HUELLA-v0.10.2.zip`.
 2. Abre `chrome://extensions` (o `edge://extensions`) y activa el **Modo desarrollador**.
-3. Pulsa **Cargar descomprimida** y selecciona la carpeta `RASTRO-HUELLA-v0.10.1`, la que contiene `manifest.json`.
+3. Pulsa **Cargar descomprimida** y selecciona la carpeta `RASTRO-HUELLA-v0.10.2`, la que contiene `manifest.json`.
 4. Pulsa el icono de la extensión para abrir la consola.
 
 **Para actualizar desde una versión anterior:** sustituye los archivos de la carpeta, pulsa **Recargar** en la página de extensiones y empieza una **sesión nueva**. Al recuperar una sesión antigua no se repiten sus consultas.
@@ -229,7 +237,7 @@ Los CSV usan separador `;` y UTF-8 con BOM para abrirse directamente en Excel.
 |---|---|
 | Cargar avatares | Muestra las fotos de perfil (las solicita el navegador). |
 | Fuentes de terceros | Activa FxTwitter/vxTwitter, xboxgamertag y psnprofiles. |
-| **Instagram con la sesión del navegador** | Activada por defecto. Las consultas a Instagram llevan las cookies de la sesión de Instagram abierta en el navegador, como RASTRO Social-ID. Sin sesión, Instagram oculta cuentas que existen. Usa una cuenta de investigación. |
+| **Instagram con la sesión del navegador** | Activada por defecto. Las consultas a Instagram llevan las cookies de la sesión de Instagram abierta en el navegador, como RASTRO Social-ID. Si Instagram no responde con datos, la consulta se repite en una pestaña de fondo de instagram.com. Sin sesión, Instagram oculta cuentas que existen. Usa una cuenta de investigación. |
 | **Consultas dentro de la plataforma** | Ejecuta Instagram, Vinted y las comprobaciones de registro del correo desde una pestaña de fondo de cada web, con las cookies del navegador. Usa un perfil de navegador con cuentas de investigación. |
 | Menciones del correo en buscadores | Búsqueda literal del correo en Google/Bing en pestaña. |
 | Buscar alias confirmados del correo | Activada por defecto. Busca como usuario hasta 3 alias confirmados por las fuentes. |
@@ -276,7 +284,7 @@ Los CSV usan separador `;` y UTF-8 con BOM para abrirse directamente en Excel.
 ## Desarrollo y pruebas
 
 ```
-RASTRO-HUELLA-v0.10.1/
+RASTRO-HUELLA-v0.10.2/
 ├── manifest.json        Manifest V3
 ├── background.js        Service worker: reglas de red, pestañas, capturas, menú contextual
 ├── app.html / app.css   Consola de investigación
@@ -307,7 +315,8 @@ node --test tests/regression.mjs
 ```
 
 **Validación de la 0.10.0**
-- 62 pruebas de regresión superadas (0.10.1), con respuestas simuladas.
+- 64 pruebas de regresión superadas (0.10.2), con respuestas simuladas.
+- 0.10.2: reproducido con un Instagram simulado que solo entrega datos a peticiones hechas desde su propia web con sesión. La 0.10.1 daba «no encontrado»; la 0.10.2 lo encuentra con ID y foto.
 - 0.10.1: reproducido el fallo con un Instagram simulado que solo entrega datos a peticiones con cookie de sesión y token CSRF (como el real con anónimos). La 0.10.0 lo dejaba sin resultado; la 0.10.1 lo encuentra con ID y foto.
 - Prueba completa en Chrome for Testing 158 con la extensión cargada y un servidor HTTPS local que simula las plataformas, también para las pestañas que abre la extensión. Resultados:
   - Instagram con ID y foto: la CDN simulada solo entrega la imagen con el `Referer` de instagram.com, y la recibió.
@@ -319,6 +328,9 @@ node --test tests/regression.mjs
 ---
 
 ## Historial de versiones
+
+**0.10.2**
+- Instagram: nunca «no encontrado» por un usuario vacío; con sesión se consulta desde instagram.com; ID solo emparejado; sin descartes persistentes.
 
 **0.10.1**
 - Instagram con la sesión del navegador (como RASTRO Social-ID); sin sesión, nunca «no encontrado» por respuestas vacías.

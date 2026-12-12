@@ -1,4 +1,4 @@
-# RASTRO · HUELLA 0.9.0
+# RASTRO · HUELLA 0.10.1
 
 **Huella digital por nombre de usuario y correo electrónico · Kit RASTRO**
 Creado por **S3GAD3** · Licencia [MIT](#licencia)
@@ -12,7 +12,7 @@ Extensión de navegador (Manifest V3, Chrome y Edge) para investigar en fuentes 
 ## Índice
 
 1. [Qué hace](#qué-hace)
-2. [Novedades de la 0.9.0](#novedades-de-la-090)
+2. [Novedades de la 0.10.1 y 0.10.0](#novedades-de-la-0101)
 3. [Instalación y actualización](#instalación-y-actualización)
 4. [Uso rápido](#uso-rápido)
 5. [Cómo leer los resultados](#cómo-leer-los-resultados)
@@ -30,7 +30,7 @@ Extensión de navegador (Manifest V3, Chrome y Edge) para investigar en fuentes 
 
 ## Qué hace
 
-- **Busca un usuario en 103 adaptadores y un correo en 27**, con APIs públicas, páginas de perfil y comprobaciones de registro que no avisan al titular.
+- **Busca un usuario en 128 adaptadores y un correo en 34**, con APIs públicas, páginas de perfil y comprobaciones de registro que no avisan al titular.
 - **Contrasta cada positivo** con un identificador de control inexistente para descartar plataformas que responden «existe» a todo.
 - **Calcula el vínculo** de cada cuenta con el objetivo: enlaces recíprocos, correo exacto publicado, nombre completo coincidente o avatar similar. Las coincidencias de alias sin otro elemento quedan como **solo alias**.
 - **Extrae identificadores** (usuarios, correos, enlaces) para seguir buscando, a mano o con el pivoteo automático.
@@ -38,6 +38,42 @@ Extensión de navegador (Manifest V3, Chrome y Edge) para investigar en fuentes 
 - **Exporta** un informe TXT/HTML/JSON con hash, CSV y un paquete ZIP con un manifiesto de hashes.
 
 ---
+
+## Novedades de la 0.10.1
+
+**Instagram con la sesión del navegador (corrección).** En la 0.10.0, Instagram se consultaba sin cookies salvo con «Consultas dentro de la plataforma». Sin sesión, Instagram responde «usuario vacío» incluso para cuentas que existen, y la página del perfil es el muro de acceso, así que Instagram quedaba sin resultado aunque hubiera una sesión abierta en el navegador.
+- Nueva opción **«Instagram con la sesión del navegador»**, activada por defecto. Hace lo mismo que RASTRO Social-ID: las consultas a Instagram llevan las cookies de la sesión abierta en el navegador y el token CSRF (leído con el permiso `cookies`, que se añade).
+- Secuencia: `web_profile_info` (www → i.instagram.com) → ID numérico en el HTML del perfil → `users/{id}/info`, que solo se acepta si devuelve el mismo usuario.
+- Una respuesta vacía **sin sesión** ya no cuenta como «no encontrado»: queda en «Requiere acción» con el motivo («no hay sesión de Instagram iniciada en este navegador»).
+- Las peticiones con sesión aparecen en la trazabilidad como `GET · sesión del navegador`.
+
+## Novedades de la 0.10.0
+
+### Instagram con ID y foto, como RASTRO Social-ID
+- Misma secuencia que RASTRO Social-ID: `web_profile_info` (www e i.instagram.com) → **ID numérico extraído del HTML** del perfil → `users/{id}/info` con sesión.
+- Sin opciones, la consulta es directa y sin cookies; si la página no trae el título con «(@usuario)», se acepta igualmente por el par ID-usuario del HTML.
+- Con **«Consultas dentro de la plataforma»**, la consulta se ejecuta desde una pestaña de fondo de instagram.com con las cookies del navegador: ficha completa (ID, FBID, foto HD, contadores exactos, enlaces, contacto profesional).
+- **Foto guardada al encontrarla**: la extensión pide la imagen a la CDN con `Referer: instagram.com` y sin `Origin`, como Social-ID, y guarda una copia local con su SHA-256. Las tarjetas, la pestaña Fotos, el informe HTML y el ZIP (`fotos_perfil/`) usan esa copia, que no caduca. Igual para TikTok y Facebook.
+- El **ID numérico** se muestra destacado en cada tarjeta, con botón de copiar, y figura en el informe.
+
+### Correo: más resultados en las plataformas de uso habitual
+- **Registro dentro de la plataforma** (con la opción activada): Instagram (formulario de alta, con su token CSRF), Snapchat, Amazon.es (primer paso del acceso, sin contraseña), y X y Pinterest repetidos desde su web cuando la consulta directa falla. Además, Imgur por consulta directa.
+- **Menciones en buscadores**: búsqueda literal del correo en Google (o en Bing si Google pide verificación) en una pestaña del navegador. Solo se guardan las páginas cuyo fragmento contiene el correo exacto, con su enlace y fragmento.
+- **Alias confirmados → búsqueda de usuario**: tras un correo, se buscan como usuario (máximo 3) los alias que confirman las fuentes (Gravatar, GitHub, Duolingo…), nunca los inventados.
+- **Claves de API opcionales**: Have I Been Pwned (filtraciones verificadas y pegados) y Hunter.io (páginas donde aparece el correo). Se guardan solo en el navegador; no entran en la sesión, los informes, las exportaciones ni la trazabilidad.
+- El módulo de Google no cambia.
+
+### 25 fuentes nuevas con uso en España (128 por usuario)
+- **Foros y compraventa**: Rankia, Burbuja.info, HTCMania, eBay España y Vinted (dentro de la plataforma).
+- **Redes y profesional**: LinkedIn y OnlyFans (verificación en pestaña), Threads, Tinder (perfil web) y Quora.
+- **Deporte y viajes**: Strava, Garmin Connect y Tripadvisor.
+- **Contenido adulto y streaming**: Stripchat, Pornhub, XVideos, xHamster y BIGO Live.
+- **Otras**: Picsart, VSCO por usuario, AniList, MyAnimeList, Academia.edu, Xbox (xboxgamertag) y PlayStation (psnprofiles).
+- **Wayback Machine** incluye ahora **Fotolog** y **Taringa** (redes cerradas).
+
+### Herramientas
+- **Lector de URL** en Identificadores: «Leer página» abre en pestaña cualquier enlace descubierto (Wallapop, Wikiloc, iVoox…), lee nombre, foto y descripción y lo añade a la consulta con el SHA-256 del HTML.
+- **Autocomprobación de fuentes** en Fuentes: con un correo y un usuario de control, marca qué fuentes responden y cuáles están bloqueadas o rotas, sin tocar la sesión.
 
 ## Novedades de la 0.9.0
 
@@ -81,9 +117,9 @@ Extensión de navegador (Manifest V3, Chrome y Edge) para investigar en fuentes 
 
 ## Instalación y actualización
 
-1. Descomprime `RASTRO-HUELLA-v0.9.0.zip`.
+1. Descomprime `RASTRO-HUELLA-v0.10.1.zip`.
 2. Abre `chrome://extensions` (o `edge://extensions`) y activa el **Modo desarrollador**.
-3. Pulsa **Cargar descomprimida** y selecciona la carpeta `RASTRO-HUELLA-v0.9.0`, la que contiene `manifest.json`.
+3. Pulsa **Cargar descomprimida** y selecciona la carpeta `RASTRO-HUELLA-v0.10.1`, la que contiene `manifest.json`.
 4. Pulsa el icono de la extensión para abrir la consola.
 
 **Para actualizar desde una versión anterior:** sustituye los archivos de la carpeta, pulsa **Recargar** en la página de extensiones y empieza una **sesión nueva**. Al recuperar una sesión antigua no se repiten sus consultas.
@@ -167,7 +203,7 @@ Los CSV usan separador `;` y UTF-8 con BOM para abrirse directamente en Excel.
 
 ## Fuentes
 
-**103 adaptadores por usuario y 27 por correo**, más 27 enlaces de búsqueda manual por usuario y 25 por correo. La lista completa, con método, endpoint y fiabilidad, está en la pestaña **Fuentes**, donde se pueden activar y desactivar una a una.
+**128 adaptadores por usuario y 34 por correo**, más 27 enlaces de búsqueda manual por usuario y 25 por correo. La lista completa, con método, endpoint y fiabilidad, está en la pestaña **Fuentes**, donde se pueden activar y desactivar una a una.
 
 **Fiabilidad de cada fuente**
 - **Alta**: API con respuesta explícita.
@@ -177,7 +213,10 @@ Los CSV usan separador `;` y UTF-8 con BOM para abrirse directamente en Excel.
 **Categorías principales:** redes sociales, mensajería, vídeo y música, desarrollo, ciberseguridad, juegos, foros (incluidos Forocoches, Mediavida y Menéame), pagos y creadores (Revolut, PayPal.me, Ko-fi, Patreon…), contenido adulto, wikis, archivo, filtraciones e infraestructura del correo.
 
 **Fuentes que requieren activación**
-- **Fuentes de terceros**: FxTwitter/vxTwitter para X/Twitter.
+- **Consultas dentro de la plataforma**: Instagram completo, Vinted y el registro del correo en Instagram, Snapchat, Amazon.es, X y Pinterest.
+- **Menciones del correo en buscadores**: Google y Bing en pestaña.
+- **Claves de API**: Have I Been Pwned y Hunter.io (pestaña Enriquecimiento).
+- **Fuentes de terceros**: FxTwitter/vxTwitter para X/Twitter, xboxgamertag y psnprofiles.
 - **Filtraciones e infostealers**: Hudson Rock, XposedOrNot y LeakCheck.
 - **Google por correo**: usa la sesión de Google del navegador.
 - **Enriquecimiento** (pestaña propia): OSINT Industries con clave del usuario o importación de su JSON.
@@ -189,7 +228,11 @@ Los CSV usan separador `;` y UTF-8 con BOM para abrirse directamente en Excel.
 | Opción | Efecto |
 |---|---|
 | Cargar avatares | Muestra las fotos de perfil (las solicita el navegador). |
-| Fuentes de terceros | Activa FxTwitter/vxTwitter. |
+| Fuentes de terceros | Activa FxTwitter/vxTwitter, xboxgamertag y psnprofiles. |
+| **Instagram con la sesión del navegador** | Activada por defecto. Las consultas a Instagram llevan las cookies de la sesión de Instagram abierta en el navegador, como RASTRO Social-ID. Sin sesión, Instagram oculta cuentas que existen. Usa una cuenta de investigación. |
+| **Consultas dentro de la plataforma** | Ejecuta Instagram, Vinted y las comprobaciones de registro del correo desde una pestaña de fondo de cada web, con las cookies del navegador. Usa un perfil de navegador con cuentas de investigación. |
+| Menciones del correo en buscadores | Búsqueda literal del correo en Google/Bing en pestaña. |
+| Buscar alias confirmados del correo | Activada por defecto. Busca como usuario hasta 3 alias confirmados por las fuentes. |
 | Filtraciones e infostealers | Activa Hudson Rock, XposedOrNot y LeakCheck. |
 | Google por correo | Consulta de cuenta Google con la sesión del navegador. |
 | Explorar alias del correo | Busca hasta 3 alias derivados de la parte local del correo (hipótesis). |
@@ -203,15 +246,17 @@ Los CSV usan separador `;` y UTF-8 con BOM para abrirse directamente en Excel.
 ## Privacidad, permisos y trazabilidad
 
 - **Sin servidores propios.** Las consultas salen del navegador del investigador y la sesión se guarda solo en su equipo.
-- **Las consultas directas omiten cookies.** La verificación en pestaña y las capturas usan la sesión normal del navegador.
+- **Las consultas directas omiten cookies.** La verificación en pestaña, las capturas, las búsquedas en buscadores y las «Consultas dentro de la plataforma» usan la sesión normal del navegador: trabaja con un perfil de navegador dedicado y cuentas de investigación. Las consultas dentro de la plataforma solo se permiten en una lista cerrada de sitios y hacia sus propios dominios.
+- **Claves de API**: solo en el almacenamiento local de la extensión; nunca en la sesión, los informes, las exportaciones ni la trazabilidad (Hunter y HIBP las reciben en cabecera, no en la URL).
 - **Cada plataforma recibe el identificador consultado.** Los servicios de terceros solo se consultan con su opción activada. Los enlaces manuales solo se abren al pulsarlos.
 - **No se solicitan códigos ni recuperaciones de contraseña**, y no se descargan credenciales filtradas.
 - **Permisos**
   - `<all_urls>`: consultar las fuentes y capturar la imagen de una pestaña elegida desde la consola (Chrome lo exige para `captureVisibleTab`). El aviso al instalar es el mismo que con `https://*/*`.
   - `scripting`: leer la página en la verificación en pestaña y en las capturas.
+  - `cookies`: leer el token CSRF y comprobar si hay sesión de Instagram (solo instagram.com), como RASTRO Social-ID.
   - `contextMenus`: menú de búsqueda y captura.
   - `storage` y `unlimitedStorage`: sesión, historial y capturas locales.
-  - `declarativeNetRequestWithHostAccess`: retirar la cabecera `Origin` de la extensión en las consultas (y la cookie de consentimiento en YouTube).
+  - `declarativeNetRequestWithHostAccess`: retirar la cabecera `Origin` de la extensión en las consultas, la cookie de consentimiento en YouTube y el `Referer` de la plataforma para las CDN de fotos de Instagram/Facebook y TikTok (solo en peticiones de la propia extensión).
 - **Trazabilidad**: cada petición queda registrada con hora UTC, URL, estado, bytes y SHA-256 del cuerpo (texto decodificado en UTF-8). No es una captura de red forense.
 - **Capturas**: el SHA-256 del HTML corresponde al documento renderizado en ese momento; la imagen recoge solo el área visible.
 
@@ -231,7 +276,7 @@ Los CSV usan separador `;` y UTF-8 con BOM para abrirse directamente en Excel.
 ## Desarrollo y pruebas
 
 ```
-RASTRO-HUELLA-v0.9.0/
+RASTRO-HUELLA-v0.10.1/
 ├── manifest.json        Manifest V3
 ├── background.js        Service worker: reglas de red, pestañas, capturas, menú contextual
 ├── app.html / app.css   Consola de investigación
@@ -239,6 +284,9 @@ RASTRO-HUELLA-v0.9.0/
 │   ├── engine.js        Sesión, ejecución, control, vínculo y pivotes
 │   ├── sources.js       Adaptadores por usuario y correo
 │   ├── sources-extra.js Fuentes añadidas en la 0.9.0
+│   ├── sources-es.js    Fuentes de España y de correo añadidas en la 0.10.0
+│   ├── sitetab.js       Consultas dentro de la web de la plataforma
+│   ├── images.js        Copia local de las fotos de perfil
 │   ├── email.js         Envoltorio estricto de fuentes de correo
 │   ├── social.js        Facebook, X e Instagram
 │   ├── google.js        Consulta de cuenta Google
@@ -258,13 +306,29 @@ Requiere **Node.js 20 o posterior** para las pruebas. No hay dependencias que in
 node --test tests/regression.mjs
 ```
 
-**Validación de la 0.9.0**
-- 50 pruebas de regresión superadas (35 anteriores y 15 nuevas) con respuestas simuladas.
-- Prueba completa en Chrome for Testing 158 con la extensión cargada y plataformas simuladas: búsquedas, vista tabla, capturas desde el selector y desde la función del menú contextual, valoraciones, búsquedas manuales y paquete ZIP. Manifiesto y hash del informe verificados, sin errores de JavaScript.
+**Validación de la 0.10.0**
+- 62 pruebas de regresión superadas (0.10.1), con respuestas simuladas.
+- 0.10.1: reproducido el fallo con un Instagram simulado que solo entrega datos a peticiones con cookie de sesión y token CSRF (como el real con anónimos). La 0.10.0 lo dejaba sin resultado; la 0.10.1 lo encuentra con ID y foto.
+- Prueba completa en Chrome for Testing 158 con la extensión cargada y un servidor HTTPS local que simula las plataformas, también para las pestañas que abre la extensión. Resultados:
+  - Instagram con ID y foto: la CDN simulada solo entrega la imagen con el `Referer` de instagram.com, y la recibió.
+  - Registro del correo en Instagram (con token CSRF), Snapchat, Amazon.es y X.
+  - Menciones en buscadores, HIBP con clave, Vinted, Rankia, encadenado correo → usuario y lector de Wallapop.
+  - Autocomprobación y paquete ZIP: manifiesto verificado y la clave de API no aparece en él. Sin errores de JavaScript.
+- **No se ha validado contra las plataformas reales**: el entorno de desarrollo no tiene salida a ellas. Usa la autocomprobación con cuentas de trabajo antes del uso operativo.
 
 ---
 
 ## Historial de versiones
+
+**0.10.1**
+- Instagram con la sesión del navegador (como RASTRO Social-ID); sin sesión, nunca «no encontrado» por respuestas vacías.
+
+**0.10.0**
+- Instagram con la secuencia de RASTRO Social-ID, ID destacado y foto guardada localmente.
+- Consultas dentro de la plataforma; registro del correo en Instagram, Snapchat, Amazon.es, X, Pinterest e Imgur.
+- Menciones en buscadores, alias confirmados del correo, claves de HIBP y Hunter.
+- 25 fuentes con uso en España; Fotolog y Taringa en Wayback.
+- Lector de URL y autocomprobación de fuentes.
 
 **0.9.0**
 - 25 fuentes nuevas por usuario y 10 por correo.

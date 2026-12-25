@@ -2,7 +2,7 @@
 
 **Investigación de huella digital por nombre de usuario y correo electrónico**
 
-Extensión para Chrome y Edge · Manifest V3 · Versión **0.11.0** · Licencia MIT  
+Extensión para Chrome y Edge · Manifest V3 · Versión **0.11.1** · Licencia MIT  
 Creada por [S3GAD3](https://github.com/S3GAD3) · [Kit RASTRO](https://s3gad3.github.io/Osint-s3gad3/)
 
 RASTRO HUELLA reúne en una sesión las cuentas, menciones y enlaces que aparecen al consultar un alias o un correo. Permite comparar perfiles, registrar comprobaciones manuales y exportar un informe que identifica la consulta de origen de cada hallazgo.
@@ -28,13 +28,15 @@ El catálogo incluye adaptadores que requieren opciones adicionales, sesión o c
 
 Se necesita un navegador de escritorio compatible con Manifest V3. El manifiesto declara Chrome 116 como versión mínima. La extensión se distribuye con el código listo para cargar.
 
-1. Descarga `RASTRO-HUELLA-v0.11.0.zip` desde **Releases** del repositorio y descomprímelo.
+1. Descarga `RASTRO-HUELLA-v0.11.1.zip` desde **[Releases](https://github.com/S3GAD3/rastro-huella-extension/releases)** del repositorio y descomprímelo.
 2. Abre `chrome://extensions` en Chrome o `edge://extensions` en Edge.
 3. Activa **Modo de desarrollador** y pulsa **Cargar descomprimida**.
 4. Selecciona la carpeta que contiene `manifest.json`.
 5. Fija el icono de RASTRO HUELLA en la barra del navegador y ábrelo.
 
 **Si ya utilizas una versión anterior**, exporta primero el trabajo pendiente. Sustituye el contenido de la carpeta de instalación por los archivos nuevos y pulsa **Recargar** en la página de extensiones. Inicia una sesión nueva para repetir las comprobaciones con el motor actualizado.
+
+**Para desinstalar**, pulsa **Quitar** en la tarjeta de la extensión en `chrome://extensions` o `edge://extensions`. Se borran también los datos que guarda en el navegador, así que exporta antes lo que necesites conservar.
 
 ## Primeros pasos
 

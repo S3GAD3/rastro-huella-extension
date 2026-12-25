@@ -1,1 +1,1 @@
-{"private":true,"type":"module","scripts":{"test":"node --test tests/regression.mjs"}}
+{"name": "rastro-huella", "version": "0.11.2", "description": "RASTRO · HUELLA: huella digital por usuario y correo (Kit RASTRO)", "author": "S3GAD3", "license": "MIT", "private": true, "type": "module", "scripts": {"test": "node --test tests/regression.mjs"}}

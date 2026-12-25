@@ -28,6 +28,8 @@ export function buildExtraSources(h) {
         if (r.status === 404 || r.status === 410) return NF();
         const j = r.json();
         if (r.status !== 200 || !j || !j.id) return UNK(httpReason(r));
+        if (!lookup && (String(j.acct || j.username || '').toLowerCase() !== u.toLowerCase()
+          || U.hostOf(j.url) !== host)) return UNK('El alias o la instancia no coinciden con la consulta');
         const fields = (j.fields || []).map(f => ({ name: f.name, value: U.strip(f.value) }));
         return OK({
           displayName: j.display_name, username: String(j.acct || j.username || '').split('@')[0], bio: U.strip(j.note),
@@ -411,6 +413,8 @@ export function buildExtraSources(h) {
         });
       }
     },
+    ...['mastodon.world', 'mas.to', 'fosstodon.org'].map(host =>
+      mastodonSource({ id: host.replaceAll('.', ''), name: 'Mastodon (' + host + ')', host })),
     mastodonSource({ id: 'mastoes', name: 'Mastodon (masto.es)', host: 'masto.es' }),
     mastodonSource({ id: 'mastonline', name: 'Mastodon (mastodon.online)', host: 'mastodon.online' }),
     mastodonSource({ id: 'mstdnsocial', name: 'Mastodon (mstdn.social)', host: 'mstdn.social' }),
@@ -419,23 +423,25 @@ export function buildExtraSources(h) {
     mastodonSource({ id: 'truthsocial', name: 'Truth Social', host: 'truthsocial.com', reliability: 'media' }),
     {
       id: 'wayback', name: 'Wayback Machine (perfiles archivados)', cat: 'Archivo', kind: 'api', reliability: 'alta', control: false, info: true,
-      method: 'API de disponibilidad de Internet Archive: captura más antigua de x.com/twitter, Instagram, TikTok y Facebook con ese alias (útil para cuentas borradas o renombradas)',
+      method: 'API de disponibilidad de Internet Archive: captura más antigua de x.com/twitter, Instagram, TikTok, Facebook, Fotolog y Taringa con ese alias (útil para cuentas borradas, renombradas o de redes cerradas)',
       endpoint: 'https://archive.org/wayback/available?url={red}/{usuario}&timestamp=19960101',
       profileUrl: u => `https://web.archive.org/web/*/twitter.com/${enc(u)}*`, valid: /^[A-Za-z0-9._-]{2,40}$/,
       async check(u, ctx) {
-        const targets = [['X / Twitter', `twitter.com/${u}`], ['Instagram', `instagram.com/${u}/`], ['TikTok', `tiktok.com/@${u}`], ['Facebook', `facebook.com/${u}`]];
+        const targets = [['X / Twitter', `twitter.com/${u}`], ['Instagram', `instagram.com/${u}/`], ['TikTok', `tiktok.com/@${u}`], ['Facebook', `facebook.com/${u}`],
+          ['Fotolog (cerrado)', `fotolog.com/${u}`], ['Taringa (cerrado en 2024)', `taringa.net/${u}`]];
         const found = [], issues = [];
         await Promise.all(targets.map(async ([label, t]) => {
           try {
             const r = await ctx.req(`https://archive.org/wayback/available?url=${enc(t)}&timestamp=19960101`, { noRetry: true });
             const c = ((r.json() || {}).archived_snapshots || {}).closest;
             if (r.status !== 200) { issues.push(`${label}: HTTP ${r.status}`); return; }
-            if (c && c.available && String(c.status) === '200') found.push({ label, ts: c.timestamp, url: String(c.url).replace(/^http:/, 'https:') });
+            if (c && c.available && String(c.status) === '200') found.push({ r, label, ts: c.timestamp, url: String(c.url).replace(/^http:/, 'https:') });
           } catch (e) { issues.push(`${label}: ${e.message || e}`); }
         }));
         if (!found.length) return issues.length === targets.length ? UNK('Internet Archive no respondió: ' + issues.join(' · ')) : NF('Sin capturas archivadas con respuesta 200 de esos perfiles' + (issues.length ? ` (sin respuesta: ${issues.join(', ')})` : ''));
         const day = ts => `${ts.slice(0, 4)}-${ts.slice(4, 6)}-${ts.slice(6, 8)}`;
         found.sort((a, b) => a.ts.localeCompare(b.ts));
+        ctx.last = found[0].r;                        // sustenta el hallazgo la captura más antigua, no la última respuesta en llegar
         return {
           status: 'info', evidenceType: 'Perfil archivado', basis: 'Internet Archive conserva una captura (HTTP 200) de la URL del perfil con ese alias. Prueba que la página existió en esa fecha; no que siga existiendo ni quién la gestionaba.',
           profile: {
@@ -556,7 +562,7 @@ export function buildExtraSources(h) {
         if (!names.length) return NF('Sin filtraciones registradas en XposedOrNot');
         let details = [];
         try {
-          const a = await ctx.req(`https://api.xposedornot.com/v1/breach-analytics?email=${enc(e)}`, { headers: { Accept: 'application/json' }, noRetry: true });
+          const a = await ctx.req(`https://api.xposedornot.com/v1/breach-analytics?email=${enc(e)}`, { aux: true, headers: { Accept: 'application/json' }, noRetry: true });
           details = ((((a.json() || {}).ExposedBreaches) || {}).breaches_details) || [];
         } catch { /* el detalle es opcional */ }
         const extra = { 'Filtraciones': names.join(', ') };

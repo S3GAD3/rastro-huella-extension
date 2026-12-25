@@ -1,7 +1,8 @@
 /* RASTRO · HUELLA — motor de peticiones
-   - credentials: 'omit' (nunca viajan las sesiones del investigador)
+   - credentials: 'omit' (no viajan las sesiones del investigador), salvo las fuentes que lo piden expresamente
+     con opts.session (Instagram con la sesión del navegador, como RASTRO Social-ID); queda anotado en la traza
    - cancelación real (Detener aborta las peticiones en vuelo)
-   - tiempo máximo por petición, un reintento ante fallo de red / 5xx / 429 breve
+   - tiempo máximo por petición, un reintento ante fallo de red / 5xx, pausa ante 429
    - registro de cada intento con hora UTC, código, tamaño y SHA-256 del cuerpo */
 import { sha256, parseJson } from './util.js';
 
@@ -12,8 +13,19 @@ const sleep = (ms, signal) => new Promise((resolve, reject) => {
   signal?.addEventListener('abort', abort, { once: true });
 });
 
-export function createRequester({ trace, timeout, signal }) {
-  const cooldowns = new Map();
+const RETRY_MAX_S = 5;              // espera máxima antes de reintentar un 5xx; si la plataforma pide más, no se reintenta
+
+/* Retry-After en segundos o como fecha HTTP → segundos */
+export function retryAfterSeconds(v) {
+  if (!v) return 0;
+  const n = Number(v);
+  if (Number.isFinite(n)) return Math.max(0, n);
+  const d = Date.parse(v);
+  return Number.isNaN(d) ? 0 : Math.max(0, Math.ceil((d - Date.now()) / 1000));
+}
+
+/* cooldowns: dominio → hora (ms) hasta la que no se consulta. Se comparte entre consultas para respetar los 429. */
+export function createRequester({ trace, timeout, signal, cooldowns = new Map() }) {
   async function attempt(url, opts, entry) {
     const t0 = performance.now();
     try {
@@ -21,7 +33,7 @@ export function createRequester({ trace, timeout, signal }) {
         method: opts.method || 'GET',
         headers: opts.headers || {},
         body: opts.body,
-        credentials: 'omit',
+        credentials: opts.session ? 'include' : 'omit',
         cache: 'no-store',
         redirect: opts.redirect || 'follow',
         referrerPolicy: 'no-referrer',
@@ -41,7 +53,7 @@ export function createRequester({ trace, timeout, signal }) {
       Object.assign(entry, { status: res.type === 'opaqueredirect' ? 0 : res.status, finalUrl: res.url !== url ? res.url : null, ms: Math.round(performance.now() - t0) });
       return {
         status: res.type === 'opaqueredirect' ? 0 : res.status, ok: res.ok, url: res.url || url, redirected: res.redirected, text, bytes,
-        type: res.headers.get('content-type') || '', retryAfter: Number(res.headers.get('retry-after')) || 0,
+        type: res.headers.get('content-type') || '', retryAfter: retryAfterSeconds(res.headers.get('retry-after')),
         sha256: entry.sha256, ts: entry.ts,
         json() { return parseJson(text); }
       };
@@ -56,6 +68,7 @@ export function createRequester({ trace, timeout, signal }) {
   return function makeCtx(sourceId, queryId, tag = '') {
     const ctx = {
       last: null,
+      responses: [],            // respuestas recibidas: { r, aux }; aux = dato complementario que no acredita la cuenta
       /* Consulta ejecutada por el service worker dentro de una pestaña (p. ej. Google con sesión).
          Se registra en la trazabilidad igual que una petición directa. */
       async bridge(message, label) {
@@ -76,21 +89,23 @@ export function createRequester({ trace, timeout, signal }) {
         if (signal.aborted) throw signal.reason;
         const r = { ...res, url: label, text, sha256: entry.sha256, ts: entry.ts, json() { return parseJson(text); } };
         ctx.last = r;
+        ctx.responses.push({ r, aux: false });
         return r;
       },
       async req(url, opts = {}) {
         const host = new URL(url).host;
         if (signal.aborted) throw signal.reason;
-        if ((cooldowns.get(host) || 0) > Date.now()) throw new Error('HTTP 429: pausa temporal de la plataforma');
+        const until = cooldowns.get(host) || 0;
+        if (until > Date.now()) throw new Error(`HTTP 429: ${host} pidió una pausa; no se consulta hasta las ${new Date(until).toISOString().slice(11, 16)} UTC`);
         for (let n = 0; ; n++) {
-          const entry = { ts: new Date().toISOString(), query: queryId, source: sourceId, tag, method: opts.method || 'GET', url, status: null, ms: null, bytes: null, sha256: null, finalUrl: null, error: null, attempt: n + 1 };
+          const entry = { ts: new Date().toISOString(), query: queryId, source: sourceId, tag, method: (opts.method || 'GET') + (opts.session ? ' · sesión del navegador' : ''), url, status: null, ms: null, bytes: null, sha256: null, finalUrl: null, error: null, attempt: n + 1 };
           trace.push(entry);
           try {
             const r = await attempt(url, opts, entry);
             if (r.status === 429) cooldowns.set(host, Date.now() + Math.max(60, r.retryAfter) * 1000);
             const transient = r.status >= 500;
-            if (n === 0 && transient && !opts.noRetry) { await sleep(r.retryAfter ? r.retryAfter * 1000 : 1200, signal); continue; }
-            if (!opts.as) ctx.last = r;
+            if (n === 0 && transient && !opts.noRetry && r.retryAfter <= RETRY_MAX_S) { await sleep(r.retryAfter ? r.retryAfter * 1000 : 1200, signal); continue; }
+            if (!opts.as) { ctx.responses.push({ r, aux: !!opts.aux }); if (!opts.aux) ctx.last = r; }
             return r;
           } catch (e) {
             if (signal.aborted || n > 0 || opts.noRetry || (e && e.name === 'TimeoutError')) throw e;

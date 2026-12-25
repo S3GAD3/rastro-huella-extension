@@ -359,3 +359,38 @@ fieldset.verdicts label{display:flex;gap:8px;align-items:center;cursor:pointer}
 .export-main{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:10px 0 4px}
 .export-main .check{display:flex;gap:6px;align-items:center;font-size:12.5px}
 @media (max-width:700px){.capimg{width:100%}.tiles{grid-template-columns:repeat(2,1fr)}}
+
+/* ===================== 0.10.0 ===================== */
+.sitehint{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:4px 0 10px;padding:7px 10px;border:1px dashed var(--acc2);border-radius:7px;font-size:12.5px;color:#c9dcef;background:rgba(58,139,214,.07)}
+.idchip{display:inline-flex;gap:6px;align-items:center;margin-top:4px;padding:2px 8px;border-radius:12px;background:rgba(126,196,255,.1);border:1px solid rgba(126,196,255,.35);font-family:var(--mono);font-size:11.5px;color:var(--acc)}
+.idchip b{color:var(--tx)}
+.idchip .mini{padding:0 4px}
+.opt-strong{color:#cfe6ff}
+.hs{font-size:11.5px;white-space:nowrap}
+.hs-found,.hs-info{color:var(--ok)}.hs-notfound{color:var(--mut)}.hs-unknown{color:var(--unk)}.hs-na{color:var(--na)}
+tr.src-off td{opacity:.55}
+.keys{display:grid;gap:4px;max-width:640px}
+.row.diag{display:flex;gap:8px;flex-wrap:wrap}
+.row.diag input{flex:1;min-width:200px}
+
+/* Controles de consulta y exportación */
+[hidden]{display:none!important}
+.brand-logo{width:90px;height:68px}
+.quick,.outputbar{margin-top:10px;font-size:12px;color:var(--mut);gap:14px}
+.quick label{display:flex;align-items:center;gap:4px}
+.quick button{margin-left:auto}
+#coverage,.outputbar b{color:var(--acc)}
+#coverage.warn{color:var(--unk)}
+#advanced{border-top:1px solid var(--line);padding:12px 0}
+.outputbar{padding:10px 12px;border-radius:8px;background:var(--panel);margin:0 0 12px}
+.outputbar b{margin-right:auto}
+#queryFilter{max-width:230px}
+#results .grp:not(:has(.rc:not(.hide-text))){display:none}
+#resultsTable thead th{position:sticky;top:0;background:var(--panel2);z-index:1}
+#resultsTable tbody tr:hover{background:#12385c}
+#resultsTable .tablewrap{max-height:68vh}
+#q,#exp,#ftext,#scope,#queryFilter{min-width:0;max-width:100%}
+@media(max-width:700px){.quick button{margin-left:0}.toolbar .btnrow{width:100%;flex-wrap:wrap}.outputbar{gap:6px}.outputbar b{width:100%}.quick{gap:7px}.row.main #scope{width:100%}}
+@media(min-width:1000px) and (max-width:1400px){.tabs button{padding-inline:10px;font-size:13px}}
+.outputbar .mini,.quick .mini{padding:5px 10px}
+#results .qsec:not(:has(.rc:not(.hide-text))){display:none}

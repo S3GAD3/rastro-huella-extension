@@ -75,7 +75,7 @@ export function applyVerdict(r, { verdict, note = '', url = '', profile = null, 
   if (!q) throw new Error('Consulta no encontrada');
   const ts = new Date().toISOString();
   const nr = { ...r };
-  nr.autoResult = r.autoResult || { status: r.status, reason: r.reason || null, ts: r.ts || null };
+  nr.autoResult = r.autoResult || { status: r.status, reason: r.reason || null, ts: r.ts || null, snapshot: { ...r } };
   nr.manualVerdict = { verdict, note: String(note || '').slice(0, 4000), url: U.safeUrl(url) || null, ts, captureId: capture ? capture.id : null };
   nr.status = verdict;
   nr.ts = ts;
@@ -118,9 +118,13 @@ export function undoVerdict(r) {
   if (!r.manualVerdict) return r;
   const q = state.session.queries.find(x => x.id === r.query);
   const a = r.autoResult || {};
-  const nr = { ...r, status: a.status || 'unknown', reason: a.reason || 'Resultado automático restaurado', ts: a.ts || r.ts };
-  ['manualVerdict', 'autoResult', 'profile', 'evidenceType', 'basis', 'captureId', 'evidence', 'responseSha256'].forEach(k => delete nr[k]);
-  nr.pivots = [];
+  let nr;
+  if (a.snapshot) nr = { ...a.snapshot };                // ficha, identificadores, control y evidencia originales
+  else {                                                 // valoración hecha antes de la 0.11.1: no se guardó la ficha
+    nr = { ...r, status: a.status || 'unknown', reason: a.reason || 'Resultado automático restaurado', ts: a.ts || r.ts };
+    ['manualVerdict', 'autoResult', 'profile', 'evidenceType', 'basis', 'captureId', 'evidence', 'responseSha256'].forEach(k => delete nr[k]);
+    nr.pivots = [];
+  }
   if (r.captureId) { const c = state.session.captures.find(x => x.id === r.captureId); if (c) c.linked = (c.linked || []).filter(l => !(l.query === r.query && l.source === r.source)); }
   traceManual(nr, 'manual', '', null, 'valoración retirada');
   const i = q ? q.results.indexOf(r) : -1;

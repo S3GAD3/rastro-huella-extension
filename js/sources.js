@@ -1,7 +1,7 @@
 /* RASTRO · HUELLA — definiciones de fuentes
    Cada fuente es un adaptador independiente: comprueba si existe una cuenta
-   y devuelve un perfil normalizado. Ninguna fuente usa flujos de registro,
-   inicio de sesión o recuperación de contraseña (no alertan al titular).
+   y devuelve un perfil normalizado. Algunas fuentes de correo usan formularios
+   de terceros. Consulta la descripción de cada adaptador antes de activarlo.
 
    Contrato de una fuente:
      id, name, cat, reliability ('alta'|'media'|'baja'), method, endpoint,
@@ -11,8 +11,10 @@
 import * as U from './util.js';
 import { installEmailChecks } from './email.js';
 import { GOOGLE_SOURCE } from './google.js';
-import { FACEBOOK_SOURCE, X_TAB_SOURCE, vxTwitter, xHiRes, instagramPageParse } from './social.js';
+import { FACEBOOK_SOURCE, X_TAB_SOURCE, vxTwitter, xHiRes, igPathMatches, instagramPageParse } from './social.js';
 import { buildExtraSources, txtInsights } from './sources-extra.js';
+import { buildSpainSources } from './sources-es.js';
+import { siteCtx, siteRun } from './sitetab.js';
 
 export const OK = (profile = {}) => ({ status: 'found', profile });
 export const NF = (reason) => ({ status: 'notfound', reason: reason || '' });
@@ -57,6 +59,7 @@ function pageGuard(page, expected, value) {
 }
 export function tabParse(s, page, value) {
   if (page.challenge || (page.url && WALL.test(page.url))) return UNK('Bloqueo o acceso restringido');
+  if (s.id === 'instagram' && !igPathMatches(page.url, value)) return UNK('La ruta final no corresponde al alias');
   if (NF_TITLE.test(page.title || '')) return NF('Página de perfil inexistente (verificado en pestaña)');
   if (s.tabNF && s.tabNF.test((page.title || '') + ' ' + (page.html || ''))) return NF('La plataforma indica que el perfil no existe o no está disponible (verificado en pestaña)');
   if (s.tabNoGuard && s.tabParse) {          // el título muestra el nombre, no el alias: la fuente valida URL y alias
@@ -107,6 +110,49 @@ function pageSource(def) {
     }
   };
   return Object.assign(base, def, { check: def.check || base.check, profileUrl: def.profileUrl || def.url });
+}
+
+/* ---------- Instagram: ficha a partir del objeto de usuario (web_profile_info o users/{id}/info) ---------- */
+const SITE_HINT = 'activa «Consultas dentro de la plataforma» para consultarlo desde instagram.com';
+/* Cookies de instagram.com del navegador (permiso «cookies»), como RASTRO Social-ID */
+async function igCookies() {
+  const out = {};
+  try { for (const n of ['csrftoken', 'sessionid', 'ds_user_id']) { const c = await chrome.cookies.get({ url: 'https://www.instagram.com', name: n }); if (c) out[n] = n === 'csrftoken' ? c.value : true; } } catch { /* fuera de la extensión */ }
+  return out;
+}
+/* ID numérico en el HTML del perfil: primero el par ID-usuario (inequívoco), luego los marcadores de perfil */
+function igHtmlId(html, u) {
+  const h = String(html || ''), esc = u.replace(/[.]/g, '\\.');
+  // Solo el par ID-usuario del propio perfil: un ID suelto puede ser el de la cuenta con la que se navega
+  const m = h.match(new RegExp(`"id":"(\\d{3,25})","username":"${esc}"`, 'i')) || h.match(new RegExp(`"username":"${esc}"[^{}]{0,600}?"(?:id|pk)":"(\\d{3,25})"`, 'i'));
+  return m ? m[1] : null;
+}
+function igMap(us, method, steps) {
+  const hd = (us.hd_profile_pic_url_info || {}).url;
+  return OK({
+    displayName: us.full_name, username: us.username, bio: us.biography, avatar: us.profile_pic_url_hd || hd || us.profile_pic_url,
+    followers: (us.edge_followed_by || {}).count ?? us.follower_count, following: (us.edge_follow || {}).count ?? us.following_count,
+    posts: (us.edge_owner_to_timeline_media || {}).count ?? us.media_count, postsLabel: 'publicaciones',
+    website: us.external_url, verified: us.is_verified ? 'Verificada' : null, private: us.is_private,
+    links: (us.bio_links || []).map(b => b.url).filter(Boolean),
+    emails: us.business_email || us.public_email ? [us.business_email || us.public_email] : [],
+    extra: {
+      'ID numérico': us.id || us.pk || us.pk_id, 'FBID': us.fbid || us.fbid_v2, 'Categoría': us.category_name || us.category, 'Cuenta profesional': us.is_business_account ?? us.is_business,
+      'Teléfono profesional': us.business_phone_number || us.public_phone_number, 'Contacto profesional': us.business_contact_method,
+      'Método': method, 'Pasos': steps || null
+    }
+  });
+}
+function igIdOnly(u, id, method, steps) {
+  return OK({ username: u, bio: 'Alias e ID observados juntos en el HTML. Verifica los datos en el perfil.',
+    extra: { 'ID numérico': id, 'Método': method, 'Pasos': steps || null } });
+}
+/* Si la página no trae el título con «(@usuario)», se busca el par ID-usuario incrustado en el HTML (como RASTRO Social-ID) */
+function igHtmlFallback(res, html, u) {
+  if (res.status !== 'unknown' || /otro alias/.test(res.reason)) return res;
+  const id = igHtmlId(html, u);
+  if (!id) return res;
+  return igIdOnly(u, id, 'Par ID y alias en el HTML');
 }
 
 /* Fuente de existencia de cuenta por correo: probe() devuelve true | false | {exists, extra, created} | motivo */
@@ -203,7 +249,7 @@ export const SOURCES_USER = [
       const b = arr.find(x => String(x.username).toLowerCase() === u.toLowerCase());
       if (!b) return UNK('Sin coincidencia exacta de usuario');
       let d = {};
-      try { const r2 = await ctx.req(`https://gitlab.com/api/v4/users/${b.id}`); d = r2.json() || {}; } catch { /* ficha opcional */ }
+      try { const r2 = await ctx.req(`https://gitlab.com/api/v4/users/${b.id}`, { aux: true }); d = r2.json() || {}; } catch { /* ficha opcional */ }
       return OK({
         displayName: b.name, username: b.username, avatar: b.avatar_url, url: b.web_url,
         bio: d.bio, location: d.location, website: d.website_url, created: d.created_at,
@@ -399,47 +445,104 @@ export const SOURCES_USER = [
 
   /* ---------------- Redes sociales ---------------- */
   {
-    id: 'instagram', name: 'Instagram', cat: 'Redes sociales', kind: 'api', reliability: 'media',
-    method: 'Endpoint web web_profile_info y, si no confirma, página pública instagram.com/{usuario}/ (Open Graph); si sigue sin datos, verificación en pestaña',
+    id: 'instagram', name: 'Instagram', cat: 'Redes sociales', kind: 'api', reliability: 'media', noDiscard: true, control: false,
+    method: 'Validación por alias exacto. Misma secuencia que RASTRO Social-ID, con la sesión de Instagram del navegador: web_profile_info (www e i.instagram.com) → ID en el HTML del perfil → users/{id}/info. Con «Consultas dentro de la plataforma», además desde una pestaña de instagram.com',
     endpoint: 'https://www.instagram.com/api/v1/users/web_profile_info/?username={usuario}',
     profileUrl: u => `https://www.instagram.com/${enc(u)}/`, valid: /^[A-Za-z0-9._]{1,30}$/,
     tabPreferred: true, tabNoGuard: true, tabWait: 6000, tabWaitTitle: '\\(@|not found|no encontrada|no disponible',
-    tabParse(page, u) { return instagramPageParse(page.html, page.url, u, page.title); },
-    async check(u, ctx) {
-      let r = null, j = null, us = null, apiNote = '';
-      try {
-        r = await ctx.req(`https://www.instagram.com/api/v1/users/web_profile_info/?username=${enc(u)}`, { headers: { 'X-IG-App-ID': '936619743392459', 'Accept': 'application/json' }, noRetry: true });
-        j = r.json();
-        us = j && j.data && j.data.user;
-        apiNote = r.status === 200 ? (us ? '' : 'API: usuario vacío') : `API: HTTP ${r.status}`;
-      } catch (e) { apiNote = 'API: sin respuesta'; }
-      if (!us) {
-        // La negativa de la API no es concluyente: se comprueba la página del perfil, como al teclearla en el navegador
-        let p;
-        try { p = await ctx.req(`https://www.instagram.com/${enc(u)}/`, { headers: { Accept: 'text/html,application/xhtml+xml', 'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8' }, noRetry: true }); }
-        catch { return UNK(`${apiNote}; página del perfil sin respuesta: verifica en pestaña`); }
-        const apiNegative = r && (r.status === 404 || (r.status === 200 && j && j.data && 'user' in j.data && !us));
-        if (p.status === 404) return apiNegative ? NF(`${apiNote}; la página del perfil responde 404`) : UNK(`${apiNote}; página del perfil HTTP 404 sin confirmación de la API: verifica en pestaña`);
-        if (p.status !== 200) return UNK(`${apiNote}; página del perfil HTTP ${p.status}: verifica en pestaña`);
-        const res = instagramPageParse(p.text, p.url, u);
-        if (res.status === 'found') res.profile.extra['Método'] = `Página pública del perfil (${apiNote || 'API sin datos'})`;
-        else if (res.status === 'notfound' && !apiNegative) return UNK(`${apiNote}; ${res.reason}; sin confirmación de la API: verifica en pestaña`);
-        else if (res.status === 'notfound') res.reason = `${apiNote}; ${res.reason}`;
-        else res.reason = `${apiNote}; ${res.reason}`;
-        return res;
+    tabParse(page, u) {
+      const parsed = instagramPageParse(page.html, page.url, u, page.title);
+      if (parsed.status !== 'unknown' || /otro alias/.test(parsed.reason)) return parsed;
+      // Algunas páginas solo publican el alias en el encabezado ya renderizado.
+      const main = (page.html || '').match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1];
+      const header = main?.match(/<header\b[^>]*>([\s\S]*?)<\/header>/i)?.[1];
+      const title = header?.match(/<h([12])\b[^>]*>([\s\S]*?)<\/h\1>/i)?.[2];
+      if (title) {
+        const alias = title.replace(/<[^>]*>/g, "").trim().replace(/^@/, '');
+        if (alias.toLowerCase() !== u.toLowerCase()) return UNK('El encabezado no corresponde al alias');
+        return OK({ username: alias, extra: { 'Método': 'Ruta y encabezado del perfil renderizado' } });
       }
-      return OK({
-        displayName: us.full_name, username: us.username, bio: us.biography, avatar: us.profile_pic_url_hd || us.profile_pic_url,
-        followers: (us.edge_followed_by || {}).count, following: (us.edge_follow || {}).count,
-        posts: (us.edge_owner_to_timeline_media || {}).count, postsLabel: 'publicaciones',
-        website: us.external_url, verified: us.is_verified ? 'Verificada' : null, private: us.is_private,
-        links: (us.bio_links || []).map(b => b.url),
-        emails: us.business_email ? [us.business_email] : [],
-        extra: {
-          'ID numérico': us.id, 'FBID': us.fbid, 'Categoría': us.category_name, 'Cuenta profesional': us.is_business_account,
-          'Teléfono profesional': us.business_phone_number, 'Contacto profesional': us.business_contact_method
+      return igHtmlFallback(parsed, page.html, u);
+    },
+    async check(u, ctx) {
+      const st = ctx.settings || {};
+      const useSession = st.igSession !== false;
+      if (ctx.igPause?.until > Date.now()) return { ...UNK('HTTP 429 · Pausa temporal de Instagram'), limited: true };
+      const ck = useSession ? await (ctx.igCookies || igCookies)() : {};
+      const logged = !!(ck.sessionid || ck.ds_user_id);
+      const who = logged ? 'con la sesión de Instagram del navegador' : (useSession ? 'sin sesión de Instagram en el navegador' : 'sin cookies');
+      const H = { 'X-IG-App-ID': '936619743392459', 'X-Requested-With': 'XMLHttpRequest', Accept: '*/*' };
+      if (useSession && ck.csrftoken) H['X-CSRFToken'] = ck.csrftoken;
+      const steps = [];
+      let api404 = false;
+      const matches = user => user && String(user.username || '').toLowerCase() === u.toLowerCase();
+      const limited = response => {
+        if (ctx.igPause) ctx.igPause.until = Date.now() + Math.max(60, Number(response?.retryAfter) || 0) * 1000;
+        return { ...UNK('HTTP 429 · Instagram limita las consultas. Espera antes de repetir.'), limited: true };
+      };
+      // 1) web_profile_info en www y en i.instagram.com (igual que RASTRO Social-ID)
+      for (const host of ['https://www.instagram.com', 'https://i.instagram.com']) {
+        let r;
+        try { r = await ctx.req(`${host}/api/v1/users/web_profile_info/?username=${enc(u)}`, { headers: H, session: useSession, noRetry: true }); }
+        catch (e) { steps.push(`${host.slice(8)}: sin respuesta`); continue; }
+        steps.push(`${host.slice(8)} web_profile_info HTTP ${r.status}`);
+        if (r.status === 429) return limited(r);
+        if (r.status === 404) { api404 = true; break; }
+        const j = r.json();
+        if (r.status === 200 && j && j.data && matches(j.data.user)) return igMap(j.data.user, `web_profile_info (${host.slice(8)}) ${who}`, steps.join(' · '));
+        if (r.status === 200 && j?.data) break;
+      }
+      // Un «usuario vacío» no es concluyente: si Chrome no adjunta las cookies, Instagram responde como a un anónimo
+      // Un 404 de la API tampoco acredita ausencia, incluso con cookies.
+      // 2) HTML del perfil → ID numérico → users/{id}/info con sesión
+      let p = null;
+      try {
+        p = await ctx.req(`https://www.instagram.com/${enc(u)}/`, { headers: { Accept: 'text/html,application/xhtml+xml', 'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8' }, session: useSession, noRetry: true });
+        steps.push(`página del perfil HTTP ${p.status}`);
+      } catch { steps.push('página del perfil: sin respuesta'); }
+      if (p?.status === 429) return limited(p);
+      if (p && p.status === 200 && igPathMatches(p.url, u)) {
+        const id = igHtmlId(p.text, u);
+        let idBad = false;
+        if (id && logged) {
+          try {
+            const r = await ctx.req(`https://i.instagram.com/api/v1/users/${id}/info/`, { headers: H, session: true, noRetry: true });
+            steps.push(`users/${id}/info HTTP ${r.status}`);
+            if (r.status === 429) return limited(r);
+            const us = r.status === 200 && (r.json() || {}).user;
+            if (us && String(us.username || '').toLowerCase() === u.toLowerCase()) return igMap(us, `users/{id}/info ${who}`, steps.join(' · '));
+            if (us) { idBad = true; steps.push('el ID corresponde a otra cuenta: se descarta'); }
+          } catch { steps.push('users/{id}/info: sin respuesta'); }
         }
-      });
+        ctx.last = p;
+        const parsed = instagramPageParse(p.text, p.url, u);
+        if (parsed.status === 'found') {
+          parsed.profile.extra['ID numérico'] = idBad ? null : (id || parsed.profile.extra['ID numérico']);
+          parsed.profile.extra['Método'] = `Página pública del perfil ${who}`;
+          parsed.profile.extra['Pasos'] = steps.join(' · ');
+          return parsed;
+        }
+        if (id && !idBad && parsed.status === 'unknown' && !/otro alias/.test(parsed.reason)) return igIdOnly(u, id, `ID en el HTML del perfil ${who}`, steps.join(' · '));
+        if (parsed.status === 'notfound' && api404 && !logged) return NF(`${parsed.reason} (${steps.join(' · ')})`);
+      } else if (p && p.status === 404 && igPathMatches(p.url, u) && api404 && !logged) return NF(`La página del perfil no existe (${steps.join(' · ')})`);
+      // 3) dentro de instagram.com, en una pestaña de fondo: la petición sale de la propia web, con su sesión.
+      //    Se hace siempre que haya sesión (opción «Instagram con la sesión del navegador») o con «Consultas dentro de la plataforma».
+      if (useSession && (st.siteTab || logged) && ctx.bridge) {
+        const t = await siteRun(ctx, 'https://www.instagram.com/', 'igProfile', [u, true], 'PESTAÑA Instagram · web_profile_info → HTML → users/{id}/info');
+        const ts = (t.steps || []).join(' · ');
+        if (!t.error) {
+          if (t.limited) return limited();
+          if (matches(t.user)) return igMap(t.user, `${t.method} desde instagram.com (${t.loggedIn ? 'con sesión' : 'sin sesión'})`, ts);
+          if (!t.user && t.htmlId) return igIdOnly(u, t.htmlId, `ID en el HTML del perfil desde instagram.com (${t.loggedIn ? 'con sesión' : 'sin sesión'})`, ts);
+          if (t.notFound && t.loggedIn) return NF(`Instagram, consultado desde su propia web con sesión, no tiene ese usuario (${ts})`);
+          if (t.notFound) steps.push('desde instagram.com sin sesión: sin datos');
+          steps.push(`pestaña: ${ts || 'sin datos'}`);
+        } else steps.push(`pestaña: ${t.error}`);
+      }
+      const why = !useSession ? 'la opción «Usar sesión para alias de Instagram» está desactivada'
+        : !logged ? 'la extensión no ve la sesión de Instagram (¿sesión en otro perfil de Chrome, en incógnito o cookies bloqueadas?)'
+        : 'Instagram no devolvió datos';
+      return UNK(`${steps.join(' · ')} · ${why}: verifica en pestaña`);
     }
   },
   {
@@ -794,8 +897,8 @@ export const SOURCES_USER = [
       const b = (j.data || [])[0];
       if (!b) return NF();
       let d = {}, av = null;
-      try { d = (await ctx.req(`https://users.roblox.com/v1/users/${b.id}`)).json() || {}; } catch { /* */ }
-      try { av = (((await ctx.req(`https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=${b.id}&size=150x150&format=Png`)).json() || {}).data || [])[0]; } catch { /* */ }
+      try { d = (await ctx.req(`https://users.roblox.com/v1/users/${b.id}`, { aux: true })).json() || {}; } catch { /* */ }
+      try { av = (((await ctx.req(`https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=${b.id}&size=150x150&format=Png`, { aux: true })).json() || {}).data || [])[0]; } catch { /* */ }
       return OK({
         displayName: b.displayName, username: b.name, bio: d.description, created: d.created, avatar: av && av.imageUrl,
         url: `https://www.roblox.com/users/${b.id}/profile`, verified: b.hasVerifiedBadge ? 'Verificada' : null,
@@ -1027,7 +1130,7 @@ export const SOURCES_EMAIL = [
       else if (r.status !== 404) return UNK(httpReason(r));
       let legacy = null;
       try {
-        const l = await ctx.req(`https://gravatar.com/${m}.json`, { noRetry: true, headers: { Accept: 'application/json' } });
+        const l = await ctx.req(`https://gravatar.com/${m}.json`, { aux: true, noRetry: true, headers: { Accept: 'application/json' } });
         if (l.status === 200) { legacy = (((l.json() || {}).entry) || [])[0] || null; if (legacy) proof(l, 'Perfil heredado por MD5'); }
       } catch { /* el perfil heredado es complementario */ }
       if (!prof && !legacy) {
@@ -1264,7 +1367,7 @@ export const SOURCES_EMAIL = [
       const dnsExtra = {};
       if (!U.isFreemail(dom)) {           // en dominios propios, los TXT revelan servicios contratados por la organización
         const txt = async name => {
-          try { const t = await ctx.req(`https://dns.google/resolve?name=${enc(name)}&type=TXT`, { noRetry: true }); const tj = t.json(); return t.status === 200 && tj && tj.Status === 0 ? (tj.Answer || []).filter(a => a.type === 16).map(a => a.data) : null; }
+          try { const t = await ctx.req(`https://dns.google/resolve?name=${enc(name)}&type=TXT`, { aux: true, noRetry: true }); const tj = t.json(); return t.status === 200 && tj && tj.Status === 0 ? (tj.Answer || []).filter(a => a.type === 16).map(a => a.data) : null; }
           catch { return null; }
         };
         const recs = await txt(dom);
@@ -1368,6 +1471,25 @@ SOURCES_EMAIL.unshift(GOOGLE_SOURCE);
 const EXTRA = buildExtraSources({ OK, NF, UNK, pageSource, existsSource, ogProfile, httpReason });
 SOURCES_USER.push(...EXTRA.user);
 SOURCES_EMAIL.push(...EXTRA.email);
+const ES = buildSpainSources({ OK, NF, UNK, pageSource, existsSource, ogProfile, httpReason });
+SOURCES_USER.push(...ES.user);
+SOURCES_EMAIL.push(...ES.email);
+
+/* X y Pinterest por correo: si la consulta directa no es concluyente, se repite dentro de su web */
+for (const [id, site] of [['e-x', 'https://x.com/'], ['e-pinterest', 'https://www.pinterest.com/']]) {
+  const s = SOURCES_EMAIL.find(x => x.id === id), direct = s.check;
+  s.method += '; si no es concluyente y está activa «Consultas dentro de la plataforma», se repite desde su web';
+  s.check = async (e, ctx) => {
+    let res;
+    try { res = await direct(e, ctx); } catch (err) { res = UNK(String((err && err.message) || err)); }
+    if (res.status !== 'unknown' || !(ctx.settings || {}).siteTab) return res;
+    try {
+      const again = await direct(e, siteCtx(ctx, site));
+      if (again.status !== 'unknown' && again.profile) again.profile.extra = { ...again.profile.extra, 'Método': 'Repetida dentro de la web de la plataforma' };
+      return again.status === 'unknown' ? UNK(`${res.reason}; en pestaña: ${again.reason}`) : again;
+    } catch (err) { return UNK(`${res.reason}; en pestaña: ${err.message || err}`); }
+  };
+}
 
 /* TikTok: si la página no aporta datos (anti-bot), oEmbed público como segunda vía */
 {

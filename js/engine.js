@@ -1,14 +1,18 @@
 /* RASTRO · HUELLA — motor de búsqueda (estado, ejecución, pivotes, correlación, persistencia) */
 import * as U from './util.js';
 import { createRequester } from './http.js';
+import { storeImage } from './images.js';
+import { saveSession } from './sessions.js';
 import { SOURCES_USER, SOURCES_EMAIL, UNK, tabParse } from './sources.js';
 
 export const MAX_AUTO_PIVOTS = 5;
 const AVATAR_MATCH_BITS = 6;              // distancia Hamming máxima entre dHash de 64 bits
 const EVIDENCE_MAX_CHARS = 400_000;       // tope por respuesta guardada como evidencia
+export const hostCooldowns = new Map();   // pausas por 429, comunes a todas las consultas de esta consola
 
 export const state = {
-  settings: { avatars: true, third: false, leaks: false, google: false, auto: false, tab: false, concurrency: 3, emailLimit: 10, derived: false, timeout: 12000, disabled: [] },
+  settings: { avatars: true, third: false, leaks: false, google: false, auto: false, tab: false, siteTab: false, igSession: true, mentions: false, chain: true, chainMax: 3, concurrency: 3, emailLimit: 10, derived: false, timeout: 12000, disabled: [] },
+  keys: {},                       // claves de API del investigador: nunca se exportan ni entran en la sesión
   session: newSession(),
   running: false,
   controller: null,
@@ -33,7 +37,13 @@ export const allSources = () => [...SOURCES_USER, ...SOURCES_EMAIL];
 export const allResults = () => state.session.queries.flatMap(q => q.results);
 export function activeSources(type) {
   const list = type === 'email' ? SOURCES_EMAIL : SOURCES_USER;
-  return list.filter(s => !state.settings.disabled.includes(s.id) && (!s.third || state.settings.third) && (!s.leaks || state.settings.leaks) && (!s.google || state.settings.google));
+  return list.filter(s => sourceEnabled(s));
+}
+/* Una fuente se ejecuta si no está desactivada y se cumplen sus requisitos (opción o clave) */
+export function sourceEnabled(s) {
+  const st = state.settings;
+  return !st.disabled.includes(s.id) && (!s.third || st.third) && (!s.leaks || st.leaks) && (!s.google || st.google)
+    && (!s.siteTab || st.siteTab) && (!s.mentions || st.mentions) && (!s.needsKey || !!(state.keys || {})[s.needsKey]);
 }
 export function countResults(results) {
   const c = { found: 0, unknown: 0, notfound: 0, na: 0, info: 0 };
@@ -45,6 +55,7 @@ export function countResults(results) {
 export function parseQuery(raw) {
   let v = String(raw || '').trim();
   if (!v) return null;
+  if (/^(?:www\.|m\.)?instagram\.com\//i.test(v)) v = 'https://' + v;
   if (/^https?:\/\//i.test(v)) {
     const h = U.urlToHandle(v);
     return h && /^[\p{L}\p{N}._-]{1,64}$/u.test(h.handle) ? { type: 'username', value: h.handle, note: `extraído de URL de ${h.platform}` }
@@ -106,10 +117,35 @@ async function pool(items, n, fn, signal) {
   await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker));
 }
 
-function errorReason(e, signal) {
+export function errorReason(e, signal) {
   if (signal.aborted) return 'Búsqueda detenida';
   if (e && e.name === 'TimeoutError') return 'Tiempo de espera agotado';
-  return 'Error de red, CORS o bloqueo anti-bot';
+  const msg = String((e && e.message) || '').trim().slice(0, 300);
+  if (!msg || /failed to fetch|fetch failed|networkerror|load failed|err_/i.test(msg)) return 'Error de red, CORS o bloqueo anti-bot';
+  if (e instanceof TypeError || e instanceof SyntaxError || e instanceof ReferenceError) return `Respuesta con formato inesperado: la plataforma puede haber cambiado (${msg})`;
+  return /^HTTP \d/.test(msg) ? msg : 'Consulta fallida: ' + msg;
+}
+
+/* Respuesta que sustenta el resultado: la que cita la fuente como prueba; si no, la última no complementaria.
+   Un error HTTP no se usa como evidencia si otra respuesta sí fue válida. */
+function pickEvidence(ctx, res) {
+  const log = ctx.responses || [];
+  const cited = ((res.proofs || [])[0] || {}).sha256;
+  const ok = r => r && r.status >= 200 && r.status < 300;
+  const byProof = cited && log.find(x => x.r.sha256 === cited);
+  if (byProof) return byProof.r;
+  if (ok(ctx.last)) return ctx.last;
+  return (log.filter(x => ok(x.r)).pop() || {}).r || ctx.last;
+}
+function buildEvidenceRecord(main, ctx, res) {
+  const record = (r, body) => {
+    const t = r.text || '';
+    return { url: r.url, status: r.status, ts: r.ts, sha256: r.sha256, chars: t.length, ...(body ? { truncated: t.length > EVIDENCE_MAX_CHARS, body: t.slice(0, EVIDENCE_MAX_CHARS) } : {}) };
+  };
+  const cited = new Set((res.proofs || []).map(p => p.sha256));
+  // Del resto solo se guarda el cuerpo si aportó datos a la ficha; las demás pueden ser de terceros
+  const others = (ctx.responses || []).filter(x => x.r !== main).map(x => record(x.r, x.aux || cited.has(x.r.sha256)));
+  return { ...record(main, true), ...(others.length ? { others } : {}) };
 }
 
 /* Contraste anti-falsos positivos: la misma fuente consultada con un identificador aleatorio inexistente */
@@ -118,18 +154,24 @@ function controlCheck(s, value, qid, makeCtx, signal) {
   const isMail = U.isEmail(value);
   const key = isMail ? `${s.id}:${value.split('@')[1]}` : s.id;
   if (!S.controls.has(key)) {
-    const job = (async () => {
+    const run = async () => {
       const alias = isMail ? U.controlEmail(value) : U.controlAlias(s.valid);
       if (!alias) return { verdict: 'skip' };
       try {
         const r = await s.check(alias, makeCtx(s.id, qid, 'control'));
         return { alias, verdict: r.status === 'found' ? 'soft404' : (r.status === 'notfound' ? 'ok' : 'inconclusive') };
-      } catch {
-        return { alias, verdict: 'inconclusive' };
+      } catch (e) {
+        return { alias, verdict: 'inconclusive', failed: !/^HTTP 429/.test((e && e.message) || '') };
       }
-    })();
+    };
+    // Un fallo puntual se reintenta una vez; lo no concluyente no se conserva: la consulta siguiente repite el control
+    const job = run().then(async c => {
+      if (!c.failed || signal.aborted) return c;
+      await new Promise(r => setTimeout(r, 800));
+      return signal.aborted ? c : run();
+    });
     S.controls.set(key, job);
-    job.then(() => { if (signal.aborted) S.controls.delete(key); });
+    job.then(c => { if ((signal.aborted || c.verdict === 'inconclusive') && S.controls.get(key) === job) S.controls.delete(key); });
   }
   return S.controls.get(key);
 }
@@ -148,7 +190,9 @@ async function checkSource(s, value, qid, makeCtx, signal) {
     if (res.status === 'found' && !U.isEmail(value) && res.profile?.username && String(res.profile.username).toLowerCase().replace(/^@/, '') !== value.toLowerCase()) res = UNK('La respuesta contiene un alias diferente al consultado');
     if (res.status === 'found' && s.control !== false && !signal.aborted) {
       const c = await controlCheck(s, value, qid, makeCtx, signal);
-      if (c.verdict === 'soft404') {
+      if (c.verdict === 'soft404' && s.noDiscard) {
+        res = UNK(`El control de contraste (${c.alias}) también dio resultado: revisar manualmente`);
+      } else if (c.verdict === 'soft404') {
         state.session.unreliable.set(s.id, c.alias);
         res = { status: 'na', discarded: true, reason: `Descartada: la fuente también «encuentra» el identificador de control inexistente (${c.alias})` };
       }
@@ -167,10 +211,10 @@ async function checkSource(s, value, qid, makeCtx, signal) {
     ms: Math.round(performance.now() - t0), ts: new Date().toISOString(), query: qid,
     profileUrl: s.profileUrl ? s.profileUrl(value) : null
   });
-  if (ctx && ctx.last && (res.status === 'found' || res.status === 'info')) {
-    const l = ctx.last;
-    res.responseSha256 = l.sha256;
-    res.evidence = { url: l.url, status: l.status, ts: l.ts, sha256: l.sha256, chars: (l.text || '').length, truncated: (l.text || '').length > EVIDENCE_MAX_CHARS, body: (l.text || '').slice(0, EVIDENCE_MAX_CHARS) };
+  if (ctx && (ctx.last || (ctx.responses || []).length) && (res.status === 'found' || res.status === 'info')) {
+    const main = pickEvidence(ctx, res);
+    res.responseSha256 = main.sha256;
+    res.evidence = buildEvidenceRecord(main, ctx, res);
   }
   if (!['found','info'].includes(res.status)) { delete res.profile; delete res.pivots; }
   if (res.profile) {
@@ -184,21 +228,24 @@ async function checkSource(s, value, qid, makeCtx, signal) {
  * Ejecuta una consulta sobre todas las fuentes activas.
  * hooks: onStart(query, sources), onResult(query, res), onEnd(query)
  */
+const igPause = { until: 0 };
 export async function runQuery(p, origin, hooks = {}) {
   const S = state.session;
   const signal = state.controller.signal;
-  const requester = createRequester({ trace: S.trace, timeout: state.settings.timeout, signal });
-  const makeCtx = (...args) => Object.assign(requester(...args), { settings: {...state.settings} });
-  const sources = activeSources(p.type);
+  const requester = createRequester({ trace: S.trace, timeout: state.settings.timeout, signal, cooldowns: hostCooldowns });
+  const makeCtx = (...args) => Object.assign(requester(...args), { igPause, settings: {...state.settings}, keys: {...state.keys} });
+  const sources = activeSources(p.type).filter(s => !hooks.scope || hooks.scope(s));
   const query = {
     id: 'Q' + (S.queries.length + 1), type: p.type, value: p.value, origin, note: p.note || '',
-    expediente: state.expediente || '', started: new Date().toISOString(), finished: null, results: []
+    expediente: state.expediente || '', started: new Date().toISOString(), finished: null, results: [],
+    planned: sources.map(s => s.id)      // solo mientras está en curso: permite saber qué faltó si se interrumpe
   };
   S.queries.push(query);
   markSearched(p.type, p.value);
   if (p.type === 'email') {
     U.usernameCandidates(p.value).forEach(c => addPivot({ type: 'username', value: c, via: 'Derivado del correo', note: 'parte local del correo' }, query.id));
   }
+  flushSession();
   hooks.onStart && hooks.onStart(query, sources);
 
   const done = new Set();
@@ -207,6 +254,7 @@ export async function runQuery(p, origin, hooks = {}) {
     (res.pivots || []).filter(x => pivotKey(x.type, x.value) !== pivotKey(p.type, p.value)).forEach(x => addPivot(x, query.id));
     query.results.push(res);
     done.add(s.id);
+    persistSession();
     hooks.onResult && hooks.onResult(query, res);
   }, signal);
 
@@ -216,6 +264,12 @@ export async function runQuery(p, origin, hooks = {}) {
     hooks.onResult && hooks.onResult(query, res);
   });
 
+  // La página renderizada permite verificar perfiles sin metadatos iniciales.
+  const ig = query.results.find(r => r.source === 'instagram' && isBlocked(r));
+  if (ig && state.settings.igSession && !signal.aborted) {
+    const updated = await verifyInTab(ig);
+    hooks.onResult?.(query, updated);
+  }
   if (state.settings.tab && !signal.aborted) {
     for (const r of query.results.filter(isBlocked).slice(0, MAX_AUTO_TAB)) {
       if (signal.aborted) break;
@@ -225,6 +279,7 @@ export async function runQuery(p, origin, hooks = {}) {
   }
   if (state.settings.avatars && !signal.aborted) await hashAvatars(query, makeCtx, signal);
   query.finished = new Date().toISOString();
+  delete query.planned;
   computeConfidence();
   hooks.onEnd && hooks.onEnd(query);
   persistSession();
@@ -253,6 +308,7 @@ async function hashAvatars(query, makeCtx, signal) {
       const resp = await makeCtx(r.source, query.id, 'avatar').req(U.safeUrl(r.profile.avatar), { as: 'blob', noRetry: true });
       if (resp.status !== 200 || !/^image\//.test(resp.type)) return;
       r.avatarSha256 = resp.sha256;
+      if (await storeImage(resp.sha256, resp.bytes, resp.type)) r.avatarLocal = resp.sha256;
       r.avatarHash = await dHash(resp.bytes, resp.type);
     } catch { /* avatar no disponible */ }
   }, signal);
@@ -300,11 +356,15 @@ export function correlationData() {
 }
 
 /* ---------- Persistencia de la sesión (sin cuerpos de respuesta) ---------- */
+function stripEvidence({ evidence, ...r }) {
+  if (r.autoResult && r.autoResult.snapshot) r.autoResult = { ...r.autoResult, snapshot: stripEvidence(r.autoResult.snapshot) };
+  return r;
+}
 export function serializeSession() {
   const S = state.session;
   return {
     v: 2, id: S.id, started: S.started, saved: new Date().toISOString(),
-    queries: S.queries.map(q => ({ ...q, results: q.results.map(({ evidence, ...r }) => r) })),
+    queries: S.queries.map(q => ({ ...q, results: q.results.map(stripEvidence) })),
     trace: S.trace,
     unreliable: [...S.unreliable.entries()],
     manualChecks: [...S.manualChecks.values()],
@@ -315,34 +375,53 @@ export function serializeSession() {
 export function restoreSession(o) {
   const S = newSession();
   Object.assign(S, { id: o.id, started: o.started, queries: o.queries || [], trace: o.trace || [], restored: o.saved });
-  (o.unreliable || []).forEach(([k, v]) => S.unreliable.set(k, v));
+  // Los descartes no se restauran: una fuente descartada en una sesión anterior vuelve a consultarse
   (o.manualChecks || []).forEach(m => S.manualChecks.set(m.query + '|' + m.name, m));
   S.captures = (o.captures || []).slice();
   (o.pivots || []).forEach(x => S.pivots.set(pivotKey(x.type, x.value), { ...x, via: new Set(x.via), notes: new Set(x.notes), queries: new Set(x.queries) }));
+  // Consulta cortada por un cierre: lo que no llegó a consultarse se declara, no se omite
+  S.queries.filter(q => !q.finished).forEach(q => {
+    const have = new Set(q.results.map(r => r.source));
+    (q.planned || []).filter(id => !have.has(id)).forEach(id => {
+      const s = sourceById(id);
+      if (s) q.results.push(Object.assign(UNK('No consultada (consulta interrumpida)'), { source: s.id, name: s.name, cat: s.cat, reliability: s.reliability, query: q.id, profileUrl: s.profileUrl ? s.profileUrl(q.value) : null }));
+    });
+    delete q.planned;
+    q.finished = o.saved || new Date().toISOString();
+    q.interrupted = true;
+    q.note = [q.note, 'consulta interrumpida'].filter(Boolean).join(' · ');
+  });
   state.session = S;
   state.report = null;
 }
-let persistTimer = null;
+let persistTimer = null, persistCost = 0;
+/* Guardado periódico: no se reinicia con cada resultado, así que también avanza durante la búsqueda */
 export function persistSession() {
+  if (!persistTimer) persistTimer = setTimeout(flushSession, Math.min(10000, Math.max(800, persistCost * 20)));
+}
+export function flushSession() {
   clearTimeout(persistTimer);
-  persistTimer = setTimeout(() => {
-    try { chrome.storage.local.set({ rhSession: state.session.queries.length || state.session.captures.length ? serializeSession() : null }); } catch { /* */ }
-  }, 400);
+  persistTimer = null;
+  const S = state.session;
+  if (!S.queries.length && !S.captures.length && !S.saved) return Promise.resolve();
+  S.saved = true;
+  const t0 = performance.now();
+  const data = serializeSession();
+  const job = saveSession(data);
+  persistCost = performance.now() - t0;
+  return job.catch(e => { state.onPersistError && state.onPersistError(e); });
 }
 
 /* ---------- Confianza del vínculo de cada cuenta ----------
    alta : asociada directamente al correo, enlace cruzado con otra cuenta localizada o mismo avatar
    media: nombre coincidente con una cuenta de confianza alta o con el correo; misma ubicación
    baja : solo coincide el alias (puede ser otra persona) */
-const PLATFORM_ALIAS = { twitter: 'x', 'x / twitter': 'x', 'mastodon (mastodon.social)': 'mastodon', 'github · commits': 'github', 'github · correo público': 'github', 'gitlab · correo público': 'gitlab' };
-const platformKey = n => { const k = U.normText(n).trim(); return PLATFORM_ALIAS[k] || k.split(/[\s/·(]/)[0]; };
 const normUrl = u => { const s = U.safeUrl(u); return s ? s.toLowerCase().replace(/^https?:\/\/(www\.|m\.)?/, '').replace(/\/+$/, '') : null; };
 
 export function computeConfidence() {
   const S = state.session;
   const qById = Object.fromEntries(S.queries.map(q => [q.id, q]));
   const found = allResults().filter(r => r.status === 'found');
-  const handleOf = r => String((r.profile && r.profile.username) || (qById[r.query] || {}).value || '').toLowerCase().replace(/^@/, '');
   const urlOf = r => normUrl((r.profile && !r.profile.existenceOnly && r.profile.url) || r.profileUrl);
   found.forEach(r => { r.confidence = 'baja'; r.why = []; });
   const raise = (r, level, why) => {
@@ -353,28 +432,36 @@ export function computeConfidence() {
   const emailQueries = new Set(S.queries.filter(q => q.type === 'email').map(q => q.value.toLowerCase()));
   found.forEach(r => {
     const p = r.profile || {};
-    if ((p.emails || []).some(e => emailQueries.has(String(e).toLowerCase())) && !['e-pgp', 'e-github-commits'].includes(r.source))
+    if (r.source === 'e-google') raise(r, 'media', 'Google resuelve el correo a esta cuenta; no acredita identidad civil');   // el correo del perfil es el consultado, no uno publicado
+    else if ((p.emails || []).some(e => emailQueries.has(String(e).toLowerCase())) && !['e-pgp', 'e-github-commits'].includes(r.source))
       raise(r, 'alta', 'Correo exacto publicado en el perfil; verificar titularidad');
     else if (qById[r.query]?.type === 'email')
       raise(r, 'media', 'Huella relacionada con el correo; no acredita su titularidad');
   });
-  const namePartners = new Map();
-  found.forEach(a => found.forEach(b => {
-    if (a === b || a.source === b.source) return;
-    const links = r => [r.profile?.website, ...(r.profile?.links || []), ...(r.pivots || []).filter(p => p.type === 'url').map(p => p.value)].map(normUrl).filter(Boolean);
-    if (urlOf(b) && links(a).includes(urlOf(b))) {
-      const reciprocal = urlOf(a) && links(b).includes(urlOf(a));
-      raise(a, reciprocal ? 'alta' : 'media', reciprocal ? `Enlaces recíprocos con ${b.name}` : `Enlace público hacia ${b.name}`);
-      raise(b, reciprocal ? 'alta' : 'media', `Enlace público desde ${a.name}`);
-    }
-    const an = U.normText(a.profile?.displayName || '').trim();
-    const bn = U.normText(b.profile?.displayName || '').trim();
-    if (an === bn && an.split(/\s+/).length >= 2 && an.length >= 7) {
-      if (!namePartners.has(a)) namePartners.set(a, new Set());
-      namePartners.get(a).add(b.name);
-    }
-  }));
-  namePartners.forEach((names, r) => raise(r, 'media', `Nombre completo coincidente con ${[...names].join(', ')}; puede ser homónimo`));
+  // Indexar enlaces y nombres una vez por ficha, incluso en lotes grandes.
+  const byUrl = new Map(), byName = new Map(), links = new Map();
+  function index(map, key, r) {
+    if (!key) return;
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(r);
+  }
+  for (const r of found) {
+    index(byUrl, urlOf(r), r);
+    const name = U.normText(r.profile?.displayName || '').trim();
+    if (name.length >= 7 && name.split(/\s+/).length >= 2) index(byName, name, r);
+    links.set(r, new Set([r.profile?.website, ...(r.profile?.links || []),
+      ...(r.pivots || []).filter(p => p.type === 'url').map(p => p.value)].map(normUrl).filter(Boolean)));
+  }
+  for (const [a, urls] of links) for (const url of urls) for (const b of byUrl.get(url) || []) {
+    if (a.source === b.source) continue;
+    const reciprocal = links.get(b).has(urlOf(a));
+    raise(a, reciprocal ? 'alta' : 'media', reciprocal ? `Enlaces recíprocos con ${b.name}` : `Enlace público hacia ${b.name}`);
+    raise(b, reciprocal ? 'alta' : 'media', `Enlace público desde ${a.name}`);
+  }
+  for (const group of byName.values()) for (const r of group) {
+    const names = new Set(group.filter(b => b.source !== r.source).map(b => b.name));
+    if (names.size) raise(r, 'media', `Nombre completo coincidente con ${[...names].join(', ')}; puede ser homónimo`);
+  }
   avatarGroups(found).forEach(g => g.forEach(r => raise(r, 'media', 'Avatar similar en otra huella; puede ser genérico o copiado')));
   found.forEach(r => { if (!r.why.length) r.why.push('Solo coincide el alias: puede pertenecer a otra persona'); });
   found.forEach(r => { if(qById[r.query]?.origin === 'Alias derivado del correo') { r.confidence='baja'; r.why=['Alias derivado del correo: hipótesis, no acredita que el perfil use ese correo']; } });
@@ -382,11 +469,12 @@ export function computeConfidence() {
 
 /* ---------- Verificación en pestaña (fuentes que bloquean peticiones directas) ---------- */
 export const MAX_AUTO_TAB = 8;
-const BLOCKED_RE = /HTTP (401|403|429|5\d\d|6\d\d)|anti-bot|Cloudflare|pestaña|marcador|protegida|bloqueo|Tiempo de espera|Error de red/i;
-export const sourceById = id => allSources().find(s => s.id === id);
+const BLOCKED_RE = /HTTP (401|403|429|5\d\d|6\d\d)|anti-bot|Cloudflare|pestaña|marcador|protegida|bloqueo|Tiempo de espera|Error de red|Consulta fallida|formato inesperado/i;
+const sourceIndex = new Map(allSources().map(s => [s.id, s]));
+export const sourceById = id => sourceIndex.get(id);
 export function isBlocked(r) {
   const s = sourceById(r.source);
-  return r.status === 'unknown' && !!s && !s.noTab && !!(r.profileUrl || s.profileUrl) && (BLOCKED_RE.test(r.reason || '') || !!s.tabPreferred) && !r.tabChecked && !r.manualVerdict;
+  return r.status === 'unknown' && !r.limited && !(r.source === 'instagram' && state.settings.igSession === false) && !!s && !s.noTab && !!(r.profileUrl || s.profileUrl) && (BLOCKED_RE.test(r.reason || '') || !!s.tabPreferred) && !r.tabChecked && !r.manualVerdict;
 }
 
 function probe(url, s = {}) {
@@ -403,7 +491,7 @@ async function tabCheck(s, value, qid, tag) {
   const page = await probe(url, s);
   entry.ms = page.ms ?? null;
   if (!page.ok) { entry.error = page.error; return { res: UNK('No se pudo abrir en pestaña: ' + page.error), page }; }
-  entry.bytes = (page.html || '').length;
+  entry.bytes = new TextEncoder().encode(page.html || '').byteLength;
   entry.sha256 = await U.sha256(page.html || '');
   entry.status = page.challenge ? 'reto' : 'cargada';
   if (page.url !== url) entry.finalUrl = page.url;
@@ -419,7 +507,7 @@ export async function verifyInTab(r) {
   if (!s || !q || !s.profileUrl) return r;
   const t0 = performance.now();
   const { res, entry } = await tabCheck(s, q.value, q.id, 'pestaña');
-  if (res.status === 'found') {
+  if (res.status === 'found' && s.control !== false) {
     const key = 'tab:' + s.id;
     if (!S.controls.has(key)) {
       S.controls.set(key, (async () => {
@@ -430,7 +518,9 @@ export async function verifyInTab(r) {
       })());
     }
     const c = await S.controls.get(key);
-    if (c.verdict === 'soft404') { Object.assign(res, { status: 'na', discarded: true, reason: `Descartada: en pestaña también «encuentra» el alias de control (${c.alias})` }); delete res.profile; }
+    if (c.verdict === 'inconclusive') S.controls.delete(key);
+    if (c.verdict === 'soft404' && s.noDiscard) { Object.assign(res, { status: 'unknown', reason: `En pestaña, el alias de control (${c.alias}) también dio resultado: revisar manualmente` }); delete res.profile; }
+    else if (c.verdict === 'soft404') { Object.assign(res, { status: 'na', discarded: true, reason: `Descartada: en pestaña también «encuentra» el alias de control (${c.alias})` }); delete res.profile; }
     else { if (c.verdict !== 'ok') { Object.assign(res, UNK('Control en pestaña no concluyente')); delete res.profile; } res.control = c.verdict; res.controlAlias = c.alias; }
   }
   const nr = Object.assign(res, {
@@ -438,7 +528,7 @@ export async function verifyInTab(r) {
     ms: Math.round(performance.now() - t0), ts: new Date().toISOString(), profileUrl: s.profileUrl(q.value), tabChecked: true,
     viaTab: true
   });
-  if (nr.status === 'unknown' && nr.reason) nr.reason += ' (verificado en pestaña)';
+  if (nr.status === 'unknown') nr.reason = [r.reason, nr.reason, 'Comprobación en pestaña sin confirmar'].filter(Boolean).join(' · ');
   if (nr.profile) {
     nr.profile.url = nr.profile.url || nr.profileUrl;
     nr.pivots = U.derivePivots(nr.profile, s.name);
@@ -482,4 +572,103 @@ export function photoItems() {
     }
   }
   return out.sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'perfil' ? -1 : 1) || String(a.result.query).localeCompare(String(b.result.query)));
+}
+
+
+/* ---------- 0.10: alias confirmados de una consulta por correo (no los derivados de la parte local) ---------- */
+export function confirmedAliases(query) {
+  const found = query.results.filter(r => r.status === 'found');
+  const out = [];
+  for (const r of found) for (const p of r.pivots || []) {
+    if (p.type !== 'username' || out.some(x => x.value.toLowerCase() === p.value.toLowerCase())) continue;
+    const pv = state.session.pivots.get(pivotKey('username', p.value));
+    if (pv && pv.searched) continue;
+    out.push({ value: p.value, via: r.name });
+  }
+  return out;
+}
+
+/* Copia local de la foto de un resultado añadido fuera de la búsqueda normal (pestaña, captura, valoración) */
+export async function cacheAvatar(r) {
+  const url = r && r.profile && U.safeUrl(r.profile.avatar);
+  if (!url || r.avatarLocal || !state.settings.avatars) return r;
+  try {
+    const req = createRequester({ trace: state.session.trace, timeout: Math.max(state.settings.timeout, 15000), signal: new AbortController().signal, cooldowns: hostCooldowns });
+    const resp = await req(r.source, r.query, 'avatar').req(url, { as: 'blob', noRetry: true });
+    if (resp.status === 200 && /^image\//.test(resp.type)) {
+      r.avatarSha256 = resp.sha256;
+      if (await storeImage(resp.sha256, resp.bytes, resp.type)) r.avatarLocal = resp.sha256;
+      r.avatarHash = r.avatarHash || await dHash(resp.bytes, resp.type);
+    }
+  } catch { /* sin foto */ }
+  return r;
+}
+
+/* ---------- 0.10: lector de URL descubiertas (Wallapop, Wikiloc, iVoox y cualquier enlace) ----------
+   Abre la página en una pestaña de fondo, lee sus metadatos y la añade como dato de interés de la consulta. */
+const URL_PLATFORMS = [[/wallapop\.com$/, 'Wallapop'], [/wikiloc\.com$/, 'Wikiloc'], [/ivoox\.com$/, 'iVoox'], [/vinted\.es$/, 'Vinted'], [/milanuncios\.com$/, 'Milanuncios'], [/filmaffinity\.com$/, 'FilmAffinity']];
+export async function readUrlPage(url, qid) {
+  const safe = U.safeUrl(url);
+  const q = state.session.queries.find(x => x.id === qid) || state.session.queries[0];
+  if (!safe || !q) throw new Error('URL o consulta no válidas');
+  const host = U.hostOf(safe);
+  const platform = (URL_PLATFORMS.find(([re]) => re.test(host)) || [])[1] || host;
+  const entry = { ts: new Date().toISOString(), query: q.id, source: 'lector-url', tag: 'lector', method: 'PESTAÑA', url: safe, status: null, ms: null, bytes: null, sha256: null, finalUrl: null, error: null, attempt: 1 };
+  state.session.trace.push(entry);
+  const page = await probe(safe, { tabWait: 4000 });
+  entry.ms = page.ms ?? null;
+  if (!page.ok) { entry.error = page.error; throw new Error('No se pudo abrir la página: ' + page.error); }
+  const h = page.html || '';
+  entry.bytes = h.length; entry.sha256 = await U.sha256(h); entry.status = page.challenge ? 'reto' : 'cargada';
+  if (page.url !== safe) entry.finalUrl = page.url;
+  let ld = {};
+  for (const m of h.matchAll(/<script[^>]+application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)) {
+    try { const j = JSON.parse(m[1]); const o = U.deepFind(j, x => x['@type'] && /Person|ProfilePage|Organization/.test(String(x['@type']))); if (o) { ld = o.mainEntity || o; break; } } catch { /* */ }
+  }
+  const ts = new Date().toISOString();
+  const r = {
+    source: 'url-' + entry.sha256.slice(0, 12), name: `${platform} (página leída)`, cat: 'Lector de URL', status: 'info', query: q.id, ts, reliability: 'media',
+    evidenceType: 'Página leída desde un enlace descubierto', viaTab: true, responseSha256: entry.sha256,
+    basis: `Página abierta en pestaña y leída por sus metadatos (${U.utc(ts)}). SHA-256 del HTML ${entry.sha256.slice(0, 16)}…`,
+    reason: page.challenge ? 'La página mostró una verificación anti-bot' : undefined,
+    profile: {
+      url: page.url || safe, displayName: ld.name || U.meta(h, 'og:title') || page.title || null, bio: ld.description || U.meta(h, 'og:description') || null,
+      avatar: U.safeUrl((typeof ld.image === 'string' ? ld.image : (ld.image || {}).url) || U.meta(h, 'og:image')),
+      location: ((ld.address || {}).addressLocality) || null,
+      extra: { 'Plataforma': platform, 'Título de la página': page.title, 'Tipo Open Graph': U.meta(h, 'og:type'), 'Alta (JSON-LD)': ld.foundingDate || ld.dateCreated || null }
+    },
+    evidence: { url: page.url || safe, status: 'pestaña', ts, sha256: entry.sha256, chars: h.length, truncated: h.length > EVIDENCE_MAX_CHARS, body: h.slice(0, EVIDENCE_MAX_CHARS) }
+  };
+  q.results.push(r);
+  await cacheAvatar(r);
+  persistSession();
+  return r;
+}
+
+/* ---------- 0.10: autocomprobación de fuentes ----------
+   Ejecuta las fuentes activas contra un correo y un usuario de control (cuentas de trabajo que el investigador
+   sabe registradas) sin tocar la sesión. Sirve para detectar fuentes rotas o bloqueadas antes de usarlas. */
+export async function runDiagnostic({ email, username }, onRow, signal) {
+  const trace = [];
+  const requester = createRequester({ trace, timeout: state.settings.timeout, signal, cooldowns: hostCooldowns });
+  const makeCtx = (...args) => Object.assign(requester(...args), { settings: { ...state.settings }, keys: { ...state.keys } });
+  const jobs = [];
+  if (username) activeSources('username').forEach(s => jobs.push([s, username]));
+  if (email) activeSources('email').forEach(s => jobs.push([s, email]));
+  const rows = [];
+  await pool(jobs, state.settings.concurrency, async ([s, value]) => {
+    const t0 = performance.now();
+    let res;
+    if (s.valid && !s.valid.test(value)) res = { status: 'na', reason: 'Formato no admitido por la plataforma' };
+    else {
+      try { res = (await s.check(value, makeCtx(s.id, 'DIAG'))) || UNK('Sin respuesta'); }
+      catch (e) { res = UNK(errorReason(e, signal)); }
+    }
+    const row = { id: s.id, name: s.name, type: U.isEmail(value) ? 'email' : 'username', status: res.status, reason: res.reason || '', ms: Math.round(performance.now() - t0) };
+    rows.push(row);
+    onRow && onRow(row);
+  }, signal);
+  const out = { ts: new Date().toISOString(), email: email || null, username: username || null, rows };
+  try { await chrome.storage.local.set({ rhHealth: out }); } catch { /* */ }
+  return out;
 }

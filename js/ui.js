@@ -6,10 +6,12 @@ import { createRequester } from './http.js';
 import { SOURCES_USER, SOURCES_EMAIL, MANUAL_PIVOTS } from './sources.js';
 import {
   state, newSession, parseInput, runQuery, allResults, allSources, countResults, correlationData, pendingPivots,
-  isDirectOnly, wasSearched, restoreSession, persistSession, MAX_AUTO_PIVOTS, sourceById
+  isDirectOnly, wasSearched, restoreSession, persistSession, flushSession, serializeSession, hostCooldowns, MAX_AUTO_PIVOTS, sourceById
 } from './engine.js';
-import { STATUS_LABEL, CONTROL_LABEL, buildTxt, buildHtml, buildJson, buildEvidence, buildCsvEntities, buildCsvRelations, buildCsvTrace, buildCsvManual, buildCsvCaptures } from './report.js';
-import { computeConfidence, isDerivedOnly, isBlocked, verifyInTab, verifyBlockedInTab, photoItems } from './engine.js';
+import { listSessions, getSession, deleteSession, sweepOrphans, claimSession, liveSessions, withLock } from './sessions.js';
+import { csvCell, STATUS_LABEL, CONTROL_LABEL, buildTxt, buildHtml, buildJson, buildEvidence, buildCsvSummary, buildCsvEntities, buildCsvRelations, buildCsvTrace, buildCsvManual, buildCsvCaptures } from './report.js';
+import { computeConfidence, isDerivedOnly, isBlocked, verifyInTab, verifyBlockedInTab, photoItems, confirmedAliases, cacheAvatar, readUrlPage, runDiagnostic, sourceEnabled } from './engine.js';
+import { loadImage, forgetImages } from './images.js';
 import { zipStore } from './zip.js';
 import {
   VERDICT_LABEL, MANUAL_STATUS, ORIGIN_LABEL, originOf, applyVerdict, undoVerdict, addManualFinding, manualCheck, setManualCheck,
@@ -50,9 +52,15 @@ function link(href, text, attrs = {}) {
   const u = U.safeUrl(href);
   return u ? el('a', { href: u, target: '_blank', rel: 'noopener noreferrer', ...attrs }, text || u) : (text || href || '');
 }
-function avatarImg(url, cls) {
+function avatarImg(url, cls, localSha) {
   const u = U.safeUrl(url);
-  if (!u) return null;
+  if (!u && !localSha) return null;
+  if (localSha) {                                  // copia local (no caduca ni depende de la CDN)
+    const img = el('img', { class: cls, alt: '', title: 'Copia local · SHA-256 ' + localSha });
+    loadImage(localSha).then(d => { if (d) img.src = d; else if (u) img.src = u; else img.remove(); });
+    img.addEventListener('error', () => img.remove());
+    return img;
+  }
   const img = el('img', { class: cls, src: u, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });
   img.addEventListener('error', () => img.remove());
   return img;
@@ -85,8 +93,12 @@ const store = {
 const saveSettings = () => store.set({ rhSettings: state.settings });
 
 async function loadSettings() {
-  const st = await store.get(['rhSettings', 'rhLastExp', 'rhLastAgent', 'rhView']);
+  const st = await store.get(['rhSettings', 'rhLastExp', 'rhLastAgent', 'rhView', 'rhKeys', 'rhHealth']);
   if (st.rhSettings) Object.assign(state.settings, st.rhSettings);
+  state.keys = Object.assign({}, st.rhKeys || {});
+  health = st.rhHealth || null;
+  $('#keyHibp').value = state.keys.hibp || '';
+  $('#keyHunter').value = state.keys.hunter || '';
   if (st.rhLastExp) $('#exp').value = st.rhLastExp;
   if (st.rhLastAgent) $('#rAgent').value = st.rhLastAgent;
   if (st.rhView === 'table') setView('table', false);
@@ -95,6 +107,10 @@ async function loadSettings() {
   $('#optLeaks').checked = !!state.settings.leaks;
   $('#optGoogle').checked = !!state.settings.google;
   $('#optDerived').checked = !!state.settings.derived;
+  $('#optSiteTab').checked = !!state.settings.siteTab;
+  $('#optIgSession').checked = state.settings.igSession !== false;
+  $('#optMentions').checked = !!state.settings.mentions;
+  $('#optChain').checked = state.settings.chain !== false;
   $('#optAuto').checked = state.settings.auto;
   $('#optTab').checked = !!state.settings.tab;
   $('#optEmailLimit').value = String(state.settings.emailLimit || 10);
@@ -124,17 +140,18 @@ const hooks = {
   onStart(query, sources) {
     const sec = renderQuerySection(query);
     sources.forEach(s => placeCard(sec, pendingCard(s, query.id), 'pending'));
+    updateGroupCounts(sec);
     setProgress(0, sources.length, query.id);
   },
   onResult(query, res) {
     const sec = document.getElementById('sec-' + query.id);
     document.getElementById(`card-${query.id}-${res.source}`)?.remove();
     const card = resultEl(res);
-    if (sec) placeCard(sec, card, res.status);
+    if (sec) { placeCard(sec, card, res.status); updateGroupCounts(sec); }
     const total = query.results.length + (sec ? sec.querySelectorAll('.grp-pending .rc').length : 0);
     setProgress(query.results.length, Math.max(total, query.results.length), query.id);
     applyTextFilter(card);
-    updateCounts();
+    queueCounts();
     scheduleTable();
   },
   onEnd(query) {
@@ -149,6 +166,9 @@ function markStale(msg) { if (state.report) { state.report.stale = true; $('#rSt
 function setBusy(on) {
   state.running = on;
   $('#go').disabled = on;
+  $('#scope').disabled = on;
+  $('#quickZip').disabled = on;
+  $('#csvView').disabled = on;
   $('#stop').disabled = !on;
   $('#reset').disabled = on;
   $('#pivAll').disabled = on;
@@ -158,26 +178,42 @@ function setBusy(on) {
 }
 
 /* Ejecuta una lista de consultas en serie (+ pivoteo automático opcional) */
-async function runBatch(list, origin) {
+async function runBatch(list, origin, mode = $('#scope').value) {
   if (state.running || !list.length) return;
+  if (mode !== 'all') {
+    if (list.some(p => p.type !== 'username')) return toast('Para correos selecciona «Fuentes activas».');
+    if (!SOURCES_USER.some(s => sourceEnabled(s) && inScope(s, mode))) return toast('Activa las fuentes necesarias en «Fuentes».');
+    if (mode === 'instagram' && list.some(p => !sourceById('instagram').valid.test(p.value))) return toast('Instagram admite hasta 30 caracteres, con letras latinas, números, punto y guion bajo.');
+  }
   state.controller = new AbortController();
   state.expediente = $('#exp').value.trim();
   store.set({ rhLastExp: state.expediente });
   setBusy(true);
-  setFilter('rel');
+  switchTab('res');
+  clearFilters();
+  const focused = mode !== 'all';
+  const scopedHooks = focused ? { ...hooks, scope: s => inScope(s, mode) } : hooks;
   $('#empty').hidden = true;
   try {
+    const chained = [];
     for (const p of list) {
       if (state.controller.signal.aborted) break;
-      await runQuery(p, origin, hooks);
+      const q = await runQuery(p, origin, scopedHooks);
+      if (focused) continue;
+      if (p.type === 'email' && state.settings.chain && q) confirmedAliases(q).forEach(a => { if (!chained.some(c => c.value.toLowerCase() === a.value.toLowerCase())) chained.push({ ...a, from: q.value }); });
     }
-    if (state.settings.derived && !state.controller.signal.aborted) {
+    for (const a of chained.slice(0, state.settings.chainMax || 3)) {
+      if (state.controller.signal.aborted) break;
+      if (wasSearched('username', a.value)) continue;
+      await runQuery({ type: 'username', value: a.value, note: `Alias confirmado por ${a.via} para ${a.from}` }, 'Alias confirmado del correo', hooks);
+    }
+    if (!focused && state.settings.derived && !state.controller.signal.aborted) {
       for (const x of pendingPivots().filter(isDerivedOnly).slice(0, 3)) {
         if (state.controller.signal.aborted) break;
         await runQuery({ type: 'username', value: x.value, note: 'Hipótesis derivada del correo; no confirma asociación' }, 'Alias derivado del correo', hooks);
       }
     }
-    if (state.settings.auto && !state.controller.signal.aborted) {
+    if (!focused && state.settings.auto && !state.controller.signal.aborted) {
       for (const x of pendingPivots(true).slice(0, MAX_AUTO_PIVOTS)) {
         if (state.controller.signal.aborted) break;
         await runQuery({ type: x.type, value: x.value }, `Pivote automático (vía ${[...x.via].join(', ')})`, hooks);
@@ -203,7 +239,8 @@ function startFromInput(origin) {
   if (bad.length) toast(bad.map(p => `${p.value}: ${p.reason}`).join(' · '));
   if (!valid.length) return;
   if (valid.length > 10 && !confirm(`Se van a buscar ${valid.length} identificadores. ¿Continuar?`)) return;
-  runBatch(valid, origin || (valid.length > 1 ? 'Búsqueda en lote' : 'Búsqueda inicial'));
+  const mode = $('#scope').value;
+  runBatch(valid, mode === 'all' ? origin || (valid.length > 1 ? 'Búsqueda en lote' : 'Búsqueda inicial') : $('#scope').selectedOptions[0].text, mode);
 }
 
 function searchOne(type, value, origin) {
@@ -223,6 +260,7 @@ async function verifyOne(r, btn) {
   if (state.running) { toast('Espera a que termine la búsqueda en curso.'); return; }
   if (btn) { btn.disabled = true; btn.textContent = 'Verificando…'; }
   const nr = await verifyInTab(r);
+  await cacheAvatar(nr);
   computeConfidence();
   persistSession();
   afterChange();
@@ -268,15 +306,17 @@ function renderQuerySection(q) {
       el('button', { class: 'mini ghost', title: 'Copiar identificador', onclick: () => copy(q.value) }, '⧉'),
       el('span', { class: 'qorigin' }, q.origin + (q.note ? ` · ${q.note}` : '')),
       el('span', { class: 'qstats' }, q.finished ? '' : 'consultando…')),
+    !state.settings.siteTab && q.type === 'email' ? el('div', { class: 'sitehint' }, el('span', {}, 'Las consultas opcionales dentro de la plataforma usan la sesión del navegador y envían el correo a servicios externos.'),
+      el('button', { class: 'mini', onclick: () => { state.settings.siteTab = true; $('#optSiteTab').checked = true; saveSettings(); renderSources(); $$('.sitehint').forEach(n => n.remove()); toast('Activado: se aplicará en las próximas búsquedas.'); } }, 'Activar')) : null,
     groups);
   $('#results').prepend(sec);
+  syncQueryFilter();
   return sec;
 }
 function placeCard(sec, card, status) {
   const g = groupOf(status);
   const box = sec.querySelector(`.grp-${g} ${g === 'none' ? '.nchips' : '.cards'}`);
   if (box) box.append(card);
-  updateGroupCounts(sec);
 }
 function updateGroupCounts(sec) {
   sec.querySelectorAll('.grp').forEach(gr => {
@@ -290,10 +330,11 @@ function updateGroupCounts(sec) {
 function updateQueryHead(sec, q) {
   const c = countResults(q.results);
   const secs = q.finished ? ((new Date(q.finished) - new Date(q.started)) / 1000).toFixed(1) + ' s' : '';
+  sec.querySelector('.gtab').hidden = !q.results.some(isBlocked);
   const head = sec.querySelector('.qstats');
   head.replaceChildren(
     el('span', { class: 'qs qs-found' }, `${c.found} encontrados`), el('span', { class: 'qs qs-info' }, `${c.info || 0} inteligencia`),
-    el('span', { class: 'qs qs-unknown' }, `${c.unknown} requieren acción`), el('span', { class: 'qs' }, `${c.notfound} no encontrados · ${c.na} no aplica`),
+    el('span', { class: 'qs qs-unknown' }, `${c.unknown} ${c.unknown === 1 ? 'requiere' : 'requieren'} acción`), el('span', { class: 'qs' }, `${c.notfound} no encontrados · ${c.na} no aplica`),
     secs ? el('span', { class: 'qs' }, secs) : null);
 }
 
@@ -328,7 +369,12 @@ function pendingCard(s, qid) {
     cardHead(s.name, s.cat, 'pending', { cat: s.cat }));
 }
 
-function resultEl(r) { return (r.status === 'notfound' || r.status === 'na') ? noneChip(r) : resultCard(r); }
+function resultEl(r) {
+  const card = (r.status === 'notfound' || r.status === 'na') ? noneChip(r) : resultCard(r);
+  card.dataset.search = searchText(r);
+  card.dataset.query = r.query;
+  return card;
+}
 
 /* Resultado negativo en formato compacto */
 function noneChip(r) {
@@ -354,6 +400,7 @@ function actionRow(r, compact = false) {
 }
 
 function todoHint(r) {
+  if (r.limited) return 'Límite temporal. No se harán reintentos automáticos para esta consulta.';
   const s = sourceById(r.source) || {};
   if (s.tabOnly) return 'Esta plataforma solo se lee con navegador: usa «Verificar en pestaña».';
   if (s.noTab) return 'Revisa el servicio a mano o repite más tarde; después registra tu valoración.';
@@ -365,7 +412,7 @@ function todoHint(r) {
 function resultCard(r) {
   const p = r.profile || {};
   const card = el('article', { class: `rc card st-${r.status}`, id: `card-${r.query}-${r.source}`, 'data-status': r.status, 'data-name': r.name || '' });
-  card.dataset.search = [r.name, r.cat, p.displayName, p.username, p.bio, p.location, r.reason, r.manualVerdict && r.manualVerdict.note].filter(Boolean).join(' ').toLowerCase();
+
   if (r.confidence && r.status === 'found') { card.dataset.conf = r.confidence; card.classList.add('conf-' + r.confidence); }
   card.append(cardHead(r.name, `${r.cat || ''} · fiabilidad ${r.reliability || '—'}`, r.status, r));
   if (r.status === 'found' && r.confidence) {
@@ -384,7 +431,9 @@ function resultCard(r) {
       p.displayName ? el('div', { class: 'dname' }, p.displayName) : null,
       p.username ? el('div', { class: 'uname' }, '@' + String(p.username).replace(/^@/, '')) : null,
       p.bio ? el('div', { class: 'bio', title: p.bio }, p.bio) : null);
-    card.append(el('div', { class: 'cbody' }, state.settings.avatars && !r.provenance ? avatarImg(p.avatar, 'avatar') : null, main));
+    const nid = (p.extra || {})['ID numérico'] || (p.extra || {})['ID de miembro'] || (p.extra || {})['ID de atleta'];
+    if (nid && r.status === 'found') main.append(el('div', { class: 'idchip', title: 'Identificador permanente de la cuenta: anótalo en el informe' }, 'ID ', el('b', {}, String(nid)), el('button', { class: 'mini ghost', title: 'Copiar ID', onclick: () => copy(String(nid), 'ID copiado') }, '⧉')));
+    card.append(el('div', { class: 'cbody' }, state.settings.avatars && !r.provenance ? avatarImg(p.avatar, 'avatar', r.avatarLocal) : null, main));
 
     const stats = [[p.followers, 'seguidores'], [p.following, 'seguidos'], [p.posts, p.postsLabel || 'publicaciones']]
       .filter(([v]) => !U.isEmpty(v)).map(([v, l]) => el('span', {}, el('b', {}, U.num(v)), ' ' + l));
@@ -431,6 +480,7 @@ function renderAllResults() {
     const sec = renderQuerySection(q);
     q.results.forEach(r => placeCard(sec, resultEl(r), r.status));
     sec.querySelectorAll('.cards, .nchips').forEach(sortCards);
+    updateGroupCounts(sec);
     updateQueryHead(sec, q);
   });
   $('#empty').hidden = state.session.queries.length > 0;
@@ -440,14 +490,50 @@ function renderAllResults() {
 }
 
 /* ---------- Filtros y vistas ---------- */
+function inScope(s, mode) {
+  return mode === 'all' || (mode === 'social' ? s.cat === 'Redes sociales' : s.id === mode);
+}
+function syncQueryFilter(force = false) {
+  const select = $('#queryFilter'), prev = force ? '' : select.value;
+  if (!force && select.options.length === state.session.queries.length + 1) return;
+  select.replaceChildren(new Option('Todas las consultas', ''), ...state.session.queries.map(q => new Option(q.id + ' · ' + q.value, q.id)));
+  select.value = state.session.queries.some(q => q.id === prev) ? prev : '';
+}
+function clearFilters() {
+  $('#queryFilter').value = $('#ftext').value = '';
+  setFilter('rel');
+  applyTextFilter();
+}
+function searchText(r) {
+  const p = r.profile || {};
+  return U.normText([r.name, r.cat, p.displayName, p.username, p.bio, p.location, r.reason,
+    r.manualVerdict?.note, p.url, r.profileUrl, ...(p.emails || []), ...Object.values(p.extra || {})].filter(Boolean).join(' '));
+}
+function visibleRows(sort = true) {
+  const filter = FILTER_FN[$('#results').dataset.filter] || FILTER_FN.rel;
+  const q = $('#queryFilter').value, text = U.normText($('#ftext').value.trim());
+  const matches = allResults().filter(r => filter(r) && (!q || r.query === q) && (!text || searchText(r).includes(text)));
+  return !sort ? matches : matches.sort((a,b) => a.query.localeCompare(b.query, 'es', {numeric:true}) ||
+      (STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.status] ?? 9) ||
+      (CONF_ORDER[a.confidence] ?? 9) - (CONF_ORDER[b.confidence] ?? 9) || a.name.localeCompare(b.name, 'es'));
+}
+function refreshVisible() {
+  const n = visibleRows(false).length;
+  $('#visibleCount').textContent = n + ' de ' + allResults().length + ' resultados';
+}
 function applyTextFilter(only) {
-  const t = $('#ftext').value.trim().toLowerCase();
-  (only ? [only] : $$('#results .rc')).forEach(c => c.classList.toggle('hide-text', !!t && !(c.dataset.search || (c.dataset.name || '').toLowerCase()).includes(t)));
-  if (!only) scheduleTable();
+  const t = U.normText($('#ftext').value.trim()), q = $('#queryFilter').value;
+  (only ? [only] : $$('#results .rc')).forEach(c => c.classList.toggle('hide-text', !!t && !(c.dataset.search || U.normText(c.dataset.name)).includes(t)));
+  if (!only) {
+    $$('#results .qsec').forEach(sec => { sec.hidden = !!q && sec.id !== 'sec-' + q; });
+    refreshVisible();
+    scheduleTable();
+  }
 }
 function setFilter(f) {
   $$('#filter button').forEach(x => x.classList.toggle('active', x.dataset.f === f));
   $('#results').dataset.filter = f;
+  refreshVisible();
   syncNoneBoxes();
   scheduleTable();
 }
@@ -473,11 +559,8 @@ let tableTimer = null;
 function scheduleTable() { if ($('#resultsTable').hidden) return; clearTimeout(tableTimer); tableTimer = setTimeout(renderTable, 150); }
 function renderTable() {
   const box = $('#resultsTable');
-  const f = FILTER_FN[$('#results').dataset.filter] || FILTER_FN.rel;
-  const t = $('#ftext').value.trim().toLowerCase();
   const qById = Object.fromEntries(state.session.queries.map(q => [q.id, q]));
-  const rows = allResults().filter(f).filter(r => !t || [r.name, r.cat, r.profile?.displayName, r.profile?.username, r.reason].filter(Boolean).join(' ').toLowerCase().includes(t))
-    .sort((a, b) => String(a.query).localeCompare(String(b.query)) || (STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.status] ?? 9) || (CONF_ORDER[a.confidence] ?? 9) - (CONF_ORDER[b.confidence] ?? 9) || a.name.localeCompare(b.name, 'es'));
+  const rows = visibleRows();
   if (!rows.length) { box.replaceChildren(el('p', { class: 'muted' }, state.session.queries.length ? 'Ningún resultado con este filtro.' : 'Sin resultados todavía.')); return; }
   box.replaceChildren(el('div', { class: 'tablewrap' }, el('table', { class: 'grid rtable' },
     el('thead', {}, el('tr', {}, ['Consulta', 'Plataforma', 'Estado', 'Vínculo', 'Cuenta', 'Datos clave', 'Origen', ''].map(h => el('th', {}, h)))),
@@ -498,11 +581,16 @@ function renderTable() {
 }
 
 /* ---------- Contadores y paneles (se renderiza solo el visible) ---------- */
+let countFrame;
+function queueCounts() {
+  if (!countFrame) countFrame = requestAnimationFrame(() => { countFrame = null; updateCounts(); });
+}
 function updateCounts() {
   const res = allResults();
   const n = st => res.filter(r => r.status === st).length;
   const linked = res.filter(r => r.status === 'found' && r.confidence && r.confidence !== 'baja').length;
-  $('#cFound').textContent = n('found');
+  $('#foundTotal').textContent = $('#cFound').textContent = n('found');
+  refreshVisible();
   $('#cPiv').textContent = pendingPivots(true).length;
   const nb = res.filter(isBlocked).length;
   $('#tabAll').textContent = `⟳ Verificar bloqueados en pestaña${nb ? ` (${nb})` : ''}`;
@@ -555,7 +643,11 @@ function renderPivots() {
     box.append(el('div', { class: 'pgroup' }, el('h3', {}, `${title} (${items.length})`), items.map(x => el('div', { class: 'prow' },
       el('span', { class: 'pv' }, type === 'url' ? link(x.value) : x.value),
       el('span', { class: 'pvia' }, 'vía ' + [...x.via].join(', ') + (x.notes.size ? ` · ${[...x.notes].join(', ')}` : '')),
-      type === 'url' ? null : (x.searched ? el('span', { class: 'done' }, '✓ buscado') : el('button', { onclick: () => searchOne(x.type, x.value, 'Pivote manual') }, 'Buscar')),
+      type === 'url' ? (x.read ? el('span', { class: 'done' }, '✓ leída') : el('button', { title: 'Abre la página en una pestaña de fondo, lee sus datos (nombre, foto, descripción) y la añade a la consulta', onclick: async e => {
+        const b = e.currentTarget; b.disabled = true; b.textContent = 'Leyendo…';
+        try { const r = await readUrlPage(x.value, [...x.queries][0]); x.read = true; afterChange(); toast(`${r.name}: añadida a Resultados → Inteligencia`); }
+        catch (err) { toast(err.message || String(err)); b.disabled = false; b.textContent = 'Leer página'; }
+      } }, 'Leer página')) : (x.searched ? el('span', { class: 'done' }, '✓ buscado') : el('button', { onclick: () => searchOne(x.type, x.value, 'Pivote manual') }, 'Buscar')),
       el('button', { class: 'ghost', onclick: () => copy(x.value) }, 'Copiar')))));
   }
   const lastUser = [...state.session.queries].reverse().find(q => q.type === 'username');
@@ -583,7 +675,7 @@ function renderCorrelation() {
     box.append(el('div', { class: 'panel hl' }, el('h2', {}, `Avatares coincidentes (${c.avatars.length} grupos)`),
       el('p', { class: 'muted' }, 'Imagen similar en perfiles distintos: indicio que puede deberse a avatares genéricos o copiados.'),
       c.avatars.map((g, i) => el('div', { class: 'agroup' }, el('b', {}, `Grupo ${i + 1}`),
-        el('div', { class: 'gallery' }, g.map(r => el('figure', {}, state.settings.avatars ? avatarImg(r.profile.avatar) : null, el('figcaption', {}, `${r.name} · ${r.query}`))))))));
+        el('div', { class: 'gallery' }, g.map(r => el('figure', {}, state.settings.avatars ? avatarImg(r.profile.avatar, null, r.avatarLocal) : null, el('figcaption', {}, `${r.name} · ${r.query}`))))))));
   }
   box.append(el('div', { class: 'cgrid' },
     listPanel('Nombres mostrados', c.names),
@@ -599,7 +691,7 @@ function renderCorrelation() {
   if (state.settings.avatars) {
     const avs = c.found.filter(r => U.safeUrl(r.profile.avatar));
     if (avs.length) box.append(el('div', { class: 'panel' }, el('h2', {}, 'Todos los avatares'),
-      el('div', { class: 'gallery' }, avs.map(r => el('figure', {}, avatarImg(r.profile.avatar), el('figcaption', {}, `${r.name} · ${r.query}`))))));
+      el('div', { class: 'gallery' }, avs.map(r => el('figure', {}, avatarImg(r.profile.avatar, null, r.avatarLocal), el('figcaption', {}, `${r.name} · ${r.query}`))))));
   }
 }
 
@@ -665,9 +757,10 @@ function bindVerdictDialog() {
     verdictCtx = null;
     try {
       const current = allResults().find(x => x.query === r.query && x.source === r.source) || r;
-      applyVerdict(current, { verdict: v, note: $('#vdNote').value.trim(), url: $('#vdUrl').value.trim(), capture,
+      const nr = applyVerdict(current, { verdict: v, note: $('#vdNote').value.trim(), url: $('#vdUrl').value.trim(), capture,
         profile: v === 'found' && proposal && proposal.status === 'found' ? proposal.profile : null });
       afterChange();
+      if (nr.status === 'found') cacheAvatar(nr).then(() => { persistSession(); afterChange(); });
       toast(`${r.name}: ${VERDICT_LABEL[v]} · incluido en la sesión y en las exportaciones`);
     } catch (e) { toast(e.message || String(e)); }
   });
@@ -694,8 +787,8 @@ async function pickTab(r = null) {
 async function doCapture(tabId, r) {
   const res = await bgMsg({ type: 'captureTab', tabId });
   if (!res.ok) { toast('No se pudo capturar: ' + res.error); return; }
-  await importInbox();
   const cap = await loadCapture(res.id);
+  if (cap) { registerCapture(cap); flushSession(); markStale('Hay capturas nuevas: vuelve a generar el informe.'); updateCounts(); refreshActivePanel(); }
   if (res.errors && res.errors.length) toast(res.errors.join(' · '));
   if (!cap) return;
   if (r) {
@@ -712,10 +805,9 @@ async function doCapture(tabId, r) {
 
 /* ---------- Capturas: bandeja, almacenamiento y emparejamiento ---------- */
 async function loadCapture(id) { return (await store.get('rhCap:' + id))['rhCap:' + id] || null; }
-let importing = null;
+/* Bloqueo compartido con el service worker: ninguna captura que llegue durante la importación se pierde */
 async function importInbox() {
-  if (importing) return importing;
-  importing = (async () => {
+  return withLock('rhInbox', async () => {
     const { rhInbox = [] } = await store.get('rhInbox');
     if (!rhInbox.length) return 0;
     let n = 0;
@@ -723,12 +815,12 @@ async function importInbox() {
       const cap = await loadCapture(id);
       if (cap && !state.session.captures.some(c => c.id === id)) { registerCapture(cap); n++; }
     }
+    if (n) await flushSession();
     await store.set({ rhInbox: [] });
     bgMsg({ type: 'updateBadge' });
     if (n) { markStale('Hay capturas nuevas: vuelve a generar el informe.'); updateCounts(); refreshActivePanel(); }
     return n;
-  })();
-  try { return await importing; } finally { importing = null; }
+  });
 }
 
 const CAP_STATUS = { nueva: 'Nueva · sin revisar', aplicada: 'Aplicada a un resultado', evidencia: 'Añadida como evidencia', descartada: 'Descartada' };
@@ -876,7 +968,7 @@ const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'im
 const slug = v => String(v || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\w.-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'x';
 
 async function fetchPhoto(item, signal) {
-  const req = createRequester({ trace: state.session.trace, timeout: Math.max(state.settings.timeout, 15000), signal: signal || new AbortController().signal });
+  const req = createRequester({ trace: state.session.trace, timeout: Math.max(state.settings.timeout, 15000), signal: signal || new AbortController().signal, cooldowns: hostCooldowns });
   let resp = null, used = item.hi;
   try { resp = await req(item.result.source, item.result.query, 'foto').req(item.hi, { as: 'blob', noRetry: true }); } catch { resp = null; }
   if ((!resp || resp.status !== 200 || !/^image\//.test(resp.type)) && item.hi !== item.url) {
@@ -904,7 +996,7 @@ async function downloadPhoto(item, btn) {
   } catch (e) { toast('No se pudo descargar la foto: ' + (e.message || e)); }
   finally { renderPhotos(); }
 }
-const csvCell = v => { const t = String(v ?? ''); return /[;"\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+
 /* Descarga las fotos de la sesión y devuelve ficheros + manifiesto (compartido por el ZIP de fotos y el paquete completo) */
 async function collectPhotos(onProgress) {
   const items = photoItems().filter(i => !i.external);
@@ -955,7 +1047,7 @@ function renderPhotos() {
     if (!state.settings.avatars) visual = el('div', { class: 'ph' }, 'Carga de imágenes desactivada («Cargar avatares»)');
     else if (item.external) {
       visual = el('div', { class: 'ph' }, el('button', { class: 'mini', onclick: e => { const img = avatarImg(item.url, 'pimg'); if (img) e.currentTarget.parentElement.replaceWith(img); } }, 'Mostrar (foto de proveedor externo)'));
-    } else visual = avatarImg(item.hi, 'pimg') || el('div', { class: 'ph' }, 'Sin vista previa');
+    } else visual = (item.kind === 'perfil' && r.avatarLocal ? avatarImg(item.url, 'pimg', r.avatarLocal) : avatarImg(item.hi, 'pimg')) || el('div', { class: 'ph' }, 'Sin vista previa');
     if (visual && visual.tagName === 'IMG' && item.hi !== item.url) visual.addEventListener('error', () => { const alt = avatarImg(item.url, 'pimg'); if (alt) box.querySelector(`[data-k="${CSS.escape(item.key)}"] .ph-slot`)?.append(alt); }, { once: true });
     return el('figure', { class: 'pcard ' + item.kind, 'data-k': item.key, style: 'margin:0' },
       el('div', { class: 'ph-slot' }, visual),
@@ -972,6 +1064,8 @@ function renderPhotos() {
 }
 
 /* ---------- Fuentes ---------- */
+const HEALTH_LABEL = { found: '✓ Responde', info: '✓ Responde', notfound: '· No encontrado', unknown: '⚠ Requiere acción', na: 'No aplica' };
+let health = null;
 function renderSources() {
   const tb = $('#sources tbody');
   const rows = [...SOURCES_USER.map(s => ['Usuario', s]), ...SOURCES_EMAIL.map(s => ['Correo', s])];
@@ -982,15 +1076,26 @@ function renderSources() {
       state.settings.disabled = state.settings.disabled.filter(x => x !== s.id);
       if (!cb.checked) state.settings.disabled.push(s.id);
       saveSettings();
+      cb.closest('tr').classList.toggle('src-off', !sourceEnabled(s));
       updateSourceCount();
     });
-    return el('tr', {}, el('td', {}, cb), el('td', {}, el('b', {}, s.name), s.third ? el('span', { class: 'flag' }, 'tercero') : null, s.leaks ? el('span', { class: 'flag f-third' }, 'filtraciones') : null, s.control ? el('span', { class: 'flag' }, 'control') : null, s.google ? el('span', { class: 'flag' }, 'sesión Google') : null, s.tabOnly || s.tabPreferred ? el('span', { class: 'flag' }, 'pestaña') : null),
-      el('td', {}, type), el('td', {}, s.cat), el('td', {}, REL_LABEL[s.reliability] || s.reliability), el('td', {}, s.method), el('td', { class: 'mono url' }, s.endpoint));
+    const hrow = (health && health.rows || []).find(x => x.id === s.id);
+    return el('tr', { class: sourceEnabled(s) ? null : 'src-off' }, el('td', {}, cb), el('td', {}, el('b', {}, s.name), s.third ? el('span', { class: 'flag' }, 'tercero') : null, s.leaks ? el('span', { class: 'flag f-third' }, 'filtraciones') : null, s.control !== false ? el('span', { class: 'flag' }, 'control') : null, s.google ? el('span', { class: 'flag' }, 'sesión Google') : null,
+      s.siteTab ? el('span', { class: 'flag f-tab' }, 'dentro de la plataforma') : null, s.mentions ? el('span', { class: 'flag f-tab' }, 'buscadores') : null, s.needsKey ? el('span', { class: 'flag f-capture' }, 'clave ' + s.needsKey.toUpperCase()) : null,
+      s.tabOnly || s.tabPreferred ? el('span', { class: 'flag' }, 'pestaña') : null),
+      el('td', {}, type), el('td', {}, s.cat), el('td', {}, REL_LABEL[s.reliability] || s.reliability),
+      el('td', { class: 'health' }, hrow ? el('span', { class: 'hs hs-' + hrow.status, title: hrow.reason || '' }, HEALTH_LABEL[hrow.status] || hrow.status) : el('span', { class: 'muted' }, '—')),
+      el('td', {}, s.method), el('td', { class: 'mono url' }, s.endpoint));
   }));
   updateSourceCount();
 }
 function updateSourceCount() {
-  const on = allSources().filter(s => !state.settings.disabled.includes(s.id)).length;
+  const on = allSources().filter(sourceEnabled).length;
+  const mode = $('#scope').value;
+  const n = SOURCES_USER.filter(s => sourceEnabled(s) && inScope(s, mode)).length;
+  const email = SOURCES_EMAIL.filter(sourceEnabled).length;
+  $('#coverage').textContent = mode === 'all' ? `${n} por alias · ${email} por correo` : `${n} por alias · sin pivotes`;
+  $('#coverage').classList.toggle('warn', !n);
   $('#srcCount').textContent = `${on} de ${allSources().length} fuentes activas`;
 }
 
@@ -1002,6 +1107,7 @@ async function saveHistory(q) {
   await store.set({ rhHistory: h.slice(0, 500) });
 }
 async function renderHistory() {
+  renderSessions();
   const tb = $('#history tbody');
   const h = (await store.get('rhHistory')).rhHistory || [];
   if (!h.length) { tb.replaceChildren(el('tr', {}, el('td', { colspan: 6, class: 'muted' }, 'Sin consultas guardadas.'))); return; }
@@ -1022,6 +1128,11 @@ async function captureImages() {
   }
   return out;
 }
+async function avatarImages() {
+  const out = {};
+  for (const r of allResults()) if (r.status === 'found' && r.avatarLocal && !out[r.avatarLocal]) { const d = await loadImage(r.avatarLocal); if (d) out[r.avatarLocal] = d; }
+  return out;
+}
 async function generateReport() {
   if (!state.session.queries.length && !state.session.captures.length) { toast('No hay consultas en la sesión.'); return null; }
   const generated = new Date().toISOString();
@@ -1032,7 +1143,7 @@ async function generateReport() {
   fields.traceHash = await U.sha256(traceCsv);
   const body = buildTxt(generated, fields, annex);
   const hash = await U.sha256(body);
-  state.report = { generated, fields, hash, annex, traceCsv, txt: body + `SHA-256: ${hash}\n`, captureImgs: await captureImages() };
+  state.report = { generated, fields, hash, annex, traceCsv, txt: body + `SHA-256: ${hash}\n`, captureImgs: await captureImages(), avatarImgs: await avatarImages() };
   state.report.html = buildHtml(state.report);
   $('#rHash').textContent = hash;
   $('#rHashBox').hidden = false;
@@ -1084,6 +1195,7 @@ async function exportPackage() {
     const date = new Date(R.generated);
     const files = [
       { name: `${base}.txt`, bytes: R.txt }, { name: `${base}.html`, bytes: R.html }, { name: `${base}.json`, bytes: buildJson(R) },
+      { name: `${base}_resumen.csv`, bytes: buildCsvSummary(allResults()) },
       { name: `${base}_entidades.csv`, bytes: buildCsvEntities() }, { name: `${base}_relaciones.csv`, bytes: buildCsvRelations() },
       { name: `${base}_trazabilidad.csv`, bytes: R.traceCsv }, { name: `${base}_comprobaciones_manuales.csv`, bytes: buildCsvManual() }
     ];
@@ -1100,11 +1212,21 @@ async function exportPackage() {
         if (full.selection) files.push({ name: `capturas/${c.id}_seleccion.txt`, bytes: full.selection, date: new Date(c.ts) });
       }
     }
-    let photoNote = 'Fotos de perfil: no incluidas (actívalo en «Incluir fotos de perfil»).';
+    const localAv = allResults().filter(r => r.status === 'found' && r.avatarLocal);
+    const seenAv = new Set();
+    for (const r of localAv) {
+      if (seenAv.has(r.avatarLocal)) continue;
+      seenAv.add(r.avatarLocal);
+      const d = await loadImage(r.avatarLocal);
+      if (!d) continue;
+      const ext = EXT[(d.match(/^data:([^;]+)/) || [])[1]] || 'img';
+      files.push({ name: `fotos_perfil/${r.query}_${slug(r.source)}_${r.avatarLocal.slice(0, 12)}.${ext}`, bytes: dataUrlBytes(d), date: new Date(r.ts || R.generated) });
+    }
+    let photoNote = `Fotos de perfil: ${seenAv.size} copias locales guardadas al encontrar los perfiles (fotos_perfil/)` + ($('#rZipPhotos').checked ? '' : '; portadas y fotos adicionales no incluidas (actívalo en «Incluir fotos de perfil»).');
     if ($('#rZipPhotos').checked) {
       const ph = await collectPhotos((n, t) => { st.textContent = `Descargando fotos ${n}/${t}…`; });
       files.push(...ph.files, { name: 'fotos/manifiesto_fotos.csv', bytes: '﻿' + ph.manifest });
-      photoNote = `Fotos de perfil: ${ph.files.length} descargadas${ph.failed.length ? `, ${ph.failed.length} fallidas (${ph.failed.join(' | ')})` : ''}.`;
+      photoNote += ` Descarga adicional: ${ph.files.length} imágenes${ph.failed.length ? `, ${ph.failed.length} fallidas (${ph.failed.join(' | ')})` : ''}.`;
       persistSession();
     }
     st.textContent = 'Calculando hashes…';
@@ -1135,15 +1257,21 @@ async function exportPackage() {
 /* ---------- Sesión ---------- */
 async function resetSession() {
   if (state.running) return;
-  if ((state.session.queries.length || state.session.captures.length) && !confirm('¿Vaciar los resultados y capturas de esta sesión? Genera antes el informe o el paquete si lo necesitas.')) return;
-  const capIds = state.session.captures.map(c => 'rhCap:' + c.id);
-  if (capIds.length) await store.remove(capIds);
+  if ((state.session.queries.length || state.session.captures.length) && !confirm('¿Borrar los resultados, capturas y fotos de esta sesión y empezar otra? Genera antes el informe o el paquete si lo necesitas. Para conservarla, cancela y abre otra consola desde el icono de la extensión.')) return;
+  const old = serializeSession();
   state.session = newSession();
+  await claimSession(state.session.id);
+  try { forgetImages(await deleteSession(old.id, { current: old })); }
+  catch (e) { toast('No se pudieron borrar los datos guardados: ' + (e.message || e)); }
+  syncQueryFilter();
+  clearFilters();
   state.report = null;
-  store.remove('rhSession');
   $('#results').replaceChildren();
   $('#empty').hidden = false;
   $('#rHashBox').hidden = true;
+  $('#rExp').value = $('#rNotes').value = $('#q').value = $('#exp').value = '';
+  store.remove('rhLastExp');
+  showDetected();
   $('#rPreview').textContent = 'Genera el informe para verlo aquí.';
   $('#rState').textContent = '';
   setProgress(0, 0, '');
@@ -1152,21 +1280,90 @@ async function resetSession() {
   scheduleTable();
 }
 
+const sessionSummary = s => {
+  const n = (s.queries || []).length, c = (s.captures || []).length;
+  const exp = [...new Set((s.queries || []).map(q => q.expediente).filter(Boolean))].join(', ');
+  const vals = (s.queries || []).map(q => q.value);
+  return `${exp ? exp + ' · ' : ''}${n} consulta${n !== 1 ? 's' : ''}${c ? `, ${c} captura${c !== 1 ? 's' : ''}` : ''}${vals.length ? ' · ' + vals.slice(0, 4).join(', ') + (vals.length > 4 ? '…' : '') : ''} · guardada ${U.utc(s.saved)}`;
+};
+
+/* Abre una sesión guardada. La que hubiera en la consola queda guardada aparte. */
+async function openSession(id) {
+  if (state.running) { toast('Espera a que termine la búsqueda en curso.'); return false; }
+  if (id === state.session.id) return false;
+  await flushSession();
+  const saved = await getSession(id);
+  if (!saved) { toast('Esa sesión ya no está guardada.'); return false; }
+  if (!await claimSession(id)) { toast('Esa sesión está abierta en otra consola.'); return false; }
+  if (state.running) { await claimSession(state.session.id); toast('Espera a que termine la búsqueda en curso.'); return false; }
+  const prev = state.session;
+  restoreSession(saved);
+  if (!prev.queries.length && prev.captures.length) {      // capturas recibidas antes de recuperar: pasan a esta sesión
+    prev.captures.forEach(c => { if (!state.session.captures.some(x => x.id === c.id)) state.session.captures.push(c); });
+    await flushSession();
+    try { await deleteSession(prev.id, { keepData: true }); } catch { /* */ }
+  }
+  const exp = [...state.session.queries].reverse().map(q => q.expediente).find(Boolean) || '';
+  $('#exp').value = $('#rExp').value = exp;
+  $('#rHashBox').hidden = true;
+  $('#rPreview').textContent = 'Genera el informe para verlo aquí.';
+  $('#rState').textContent = '';
+  photoDone.clear();
+  syncQueryFilter(true);
+  computeConfidence(); renderAllResults(); updateCounts(); refreshActivePanel(); flushSession();
+  $('#restoreBanner')?.remove();
+  const cutShort = state.session.queries.filter(q => q.interrupted).length;
+  toast('Sesión recuperada (las respuestas originales para evidencias no se conservan).' + (cutShort ? ` ${cutShort} consulta${cutShort > 1 ? 's' : ''} quedó a medias: revisa «No consultada».` : ''));
+  return true;
+}
+async function removeSession(s) {
+  if ((await liveSessions()).has(s.id)) { toast('Esa sesión está abierta en otra consola.'); return false; }
+  if (!confirm(`¿Eliminar la sesión ${s.id} con sus capturas y fotos? No se puede deshacer.`)) return false;
+  try { forgetImages(await deleteSession(s.id)); toast('Sesión eliminada.'); return true; }
+  catch (e) { toast('No se pudo eliminar: ' + (e.message || e)); return false; }
+}
+
 async function offerRestore() {
-  const saved = (await store.get('rhSession')).rhSession;
-  if (!saved || !((saved.queries || []).length || (saved.captures || []).length)) return;
-  const n = (saved.queries || []).length;
-  const banner = el('div', { class: 'banner', role: 'alert' },
-    el('span', {}, `Hay una sesión anterior sin cerrar (${saved.id}, ${n} consulta${n !== 1 ? 's' : ''}${(saved.captures || []).length ? `, ${saved.captures.length} capturas` : ''}, guardada ${U.utc(saved.saved)}).`),
-    el('button', { class: 'primary', onclick: () => {
-      const pendingCaps = state.session.captures.slice();     // capturas recibidas mientras se ofrecía recuperar
-      restoreSession(saved);
-      pendingCaps.forEach(c => { if (!state.session.captures.some(x => x.id === c.id)) state.session.captures.push(c); });
-      computeConfidence(); renderAllResults(); updateCounts(); refreshActivePanel(); banner.remove(); importInbox(); persistSession();
-      toast('Sesión recuperada (las respuestas originales para evidencias no se conservan).');
-    } }, 'Recuperar'),
-    el('button', { class: 'ghost', onclick: () => { store.remove('rhSession'); banner.remove(); } }, 'Descartar'));
+  let list = [];
+  try {
+    const live = await liveSessions();
+    list = (await listSessions()).filter(s => s.id !== state.session.id && !live.has(s.id));
+  } catch { return; }
+  if (!list.length) return;
+  const s = list[0];
+  const banner = el('div', { class: 'banner', role: 'alert', id: 'restoreBanner' },
+    el('span', {}, `Última sesión guardada (${s.id}): ${sessionSummary(s)}.`),
+    el('button', { class: 'primary', onclick: () => openSession(s.id) }, 'Recuperar'),
+    el('button', { class: 'ghost', onclick: async () => { if (await removeSession(s)) { banner.remove(); refreshActivePanel(); offerRestore(); } } }, 'Eliminar'),
+    list.length > 1 ? el('button', { class: 'ghost', onclick: () => switchTab('his') }, `Ver las ${list.length} guardadas`) : null,
+    el('button', { class: 'ghost', title: 'Sigue guardada en Historial', onclick: () => banner.remove() }, 'Ahora no'));
+  $('#restoreBanner')?.remove();
   $('.searchbar').prepend(banner);
+}
+
+async function renderSessions() {
+  const box = $('#sessions');
+  let list, live;
+  try { live = await liveSessions(); list = await listSessions(); }
+  catch (e) { box.replaceChildren(el('p', { class: 'muted' }, 'No se pudieron leer las sesiones: ' + (e.message || e))); return; }
+  if (!list.length) { box.replaceChildren(el('p', { class: 'muted' }, 'No hay sesiones guardadas.')); return; }
+  box.replaceChildren(...list.map(s => el('div', { class: 'prow' },
+    el('span', { class: 'pv mono' }, s.id), el('span', { class: 'pvia' }, sessionSummary(s)),
+    s.id === state.session.id ? el('span', { class: 'done' }, '✓ actual')
+      : live.has(s.id) ? el('span', { class: 'muted' }, 'abierta en otra consola')
+        : [el('button', { onclick: () => openSession(s.id) }, 'Abrir'), el('button', { class: 'ghost danger', onclick: async () => { if (await removeSession(s)) renderSessions(); } }, 'Eliminar')])));
+}
+async function cleanOrphans() {
+  if (state.running) return toast('Espera a que termine la búsqueda en curso.');
+  if ([...await liveSessions()].some(id => id !== state.session.id)) return toast('Cierra antes las demás consolas de RASTRO HUELLA.');
+  if (!confirm('Se borrarán las capturas y fotos que no pertenecen a ninguna sesión guardada. ¿Continuar?')) return;
+  try {
+    await flushSession();
+    const keys = await sweepOrphans(serializeSession());
+    forgetImages(keys);
+    toast(keys.length ? `${keys.length} elementos sin sesión borrados.` : 'No había datos sin sesión.');
+    renderSessions();
+  } catch (e) { toast('No se pudo limpiar: ' + (e.message || e)); }
 }
 
 let providerController = null;
@@ -1232,8 +1429,12 @@ function bindEnrichment() {
 async function init() {
   $('#ver').textContent = 'v' + U.VERSION;
   try { chrome.runtime.sendMessage({ type: 'ensureRules' }); } catch { /* */ }
+  await claimSession(state.session.id);
+  let warned = false;
+  state.onPersistError = e => { if (!warned) { warned = true; toast('No se pudo guardar la sesión: exporta el paquete antes de cerrar. ' + ((e && e.message) || e)); } };
   await loadSettings();
   renderSources();
+  $('#sesClean').addEventListener('click', cleanOrphans);
   bindEnrichment();
   bindVerdictDialog();
   bindFindingDialog();
@@ -1272,6 +1473,7 @@ async function init() {
   const bindOpt = (id, key, map = v => v) => $(id).addEventListener('change', e => {
     state.settings[key] = map(e.target.type === 'checkbox' ? e.target.checked : e.target.value);
     saveSettings();
+    updateSourceCount();
     if (key === 'avatars') { refreshActivePanel(); renderAllResults(); }
   });
   bindOpt('#optAvatars', 'avatars');
@@ -1280,6 +1482,46 @@ async function init() {
   bindOpt('#optGoogle', 'google');
   $('#fotZip').addEventListener('click', downloadAllPhotos);
   bindOpt('#optDerived', 'derived');
+  bindOpt('#optSiteTab', 'siteTab');
+  bindOpt('#optIgSession', 'igSession');
+  bindOpt('#optMentions', 'mentions');
+  bindOpt('#optChain', 'chain');
+  ['#optSiteTab', '#optMentions', '#optLeaks', '#optThird', '#optGoogle'].forEach(id => $(id).addEventListener('change', () => { renderSources(); if (id === '#optSiteTab' && state.settings.siteTab) $$('.sitehint').forEach(n => n.remove()); }));
+
+  /* Claves de API: solo en este navegador, fuera de la sesión y de las exportaciones */
+  $('#keysForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    state.keys = { hibp: $('#keyHibp').value.trim() || undefined, hunter: $('#keyHunter').value.trim() || undefined };
+    Object.keys(state.keys).forEach(k => state.keys[k] === undefined && delete state.keys[k]);
+    await store.set({ rhKeys: state.keys });
+    $('#keysState').textContent = `Guardadas: ${Object.keys(state.keys).map(k => k.toUpperCase()).join(', ') || 'ninguna'}`;
+    renderSources();
+  });
+  $('#keysClear').addEventListener('click', async () => {
+    state.keys = {}; $('#keyHibp').value = ''; $('#keyHunter').value = '';
+    await store.remove('rhKeys'); $('#keysState').textContent = 'Claves borradas'; renderSources();
+  });
+
+  /* Autocomprobación de fuentes */
+  let diagCtl = null;
+  $('#diagRun').addEventListener('click', async () => {
+    if (state.running) return toast('Espera a que termine la búsqueda en curso.');
+    const email = $('#diagEmail').value.trim(), username = $('#diagUser').value.trim().replace(/^@/, '');
+    if (email && !U.isEmail(email)) return toast('Correo de control no válido');
+    if (!email && !username) return toast('Indica un correo o un usuario de control');
+    diagCtl = new AbortController();
+    $('#diagRun').disabled = true; $('#diagStop').disabled = false;
+    let n = 0;
+    const total = (username ? SOURCES_USER : []).concat(email ? SOURCES_EMAIL : []).filter(sourceEnabled).length;
+    $('#diagState').textContent = `Comprobando 0/${total}…`;
+    try {
+      health = await runDiagnostic({ email, username }, () => { $('#diagState').textContent = `Comprobando ${++n}/${total}…`; }, diagCtl.signal);
+      const c = st => health.rows.filter(r => r.status === st).length;
+      $('#diagState').textContent = `${U.utc(health.ts)}: ${c('found') + c('info')} responden, ${c('notfound')} no encontrados, ${c('unknown')} requieren acción, ${c('na')} no aplican. Ordena por la columna Estado para ver las bloqueadas.`;
+    } catch (e) { $('#diagState').textContent = 'Autocomprobación interrumpida: ' + (e.message || e); }
+    finally { $('#diagRun').disabled = false; $('#diagStop').disabled = true; diagCtl = null; renderSources(); }
+  });
+  $('#diagStop').addEventListener('click', () => diagCtl && diagCtl.abort());
   bindOpt('#optAuto', 'auto');
   bindOpt('#optTab', 'tab');
   $('#tabAll').addEventListener('click', verifyAllBlocked);
@@ -1293,6 +1535,28 @@ async function init() {
   $$('#filter button').forEach(b => b.addEventListener('click', () => setFilter(b.dataset.f)));
   $$('#view button').forEach(b => b.addEventListener('click', () => setView(b.dataset.v)));
   $('#ftext').addEventListener('input', () => applyTextFilter());
+  $('#queryFilter').onchange = () => applyTextFilter();
+  $('#clearFilters').onclick = clearFilters;
+  $('#scope').onchange = updateSourceCount;
+  $('#exp').oninput = () => { $('#rExp').value = $('#exp').value; markStale('Referencia modificada.'); };
+  $('#showReport').onclick = () => switchTab('inf');
+  $('#quickZip').onclick = () => {
+    if (!state.session.queries.length) return toast('Realiza una consulta primero.');
+    switchTab('inf');
+    markStale('Actualizando el paquete…');
+    exportPackage();
+  };
+  $('#csvView').onclick = () => {
+    const rows = visibleRows();
+    if (!rows.length) return toast('Sin filas para exportar.');
+    download('HUELLA_vista_' + Date.now() + '.csv', buildCsvSummary(rows), 'text/csv;charset=utf-8');
+  };
+  $('#settingsToggle').onclick = e => {
+    const box = $('#advanced');
+    box.hidden = !box.hidden;
+    e.currentTarget.setAttribute('aria-expanded', String(!box.hidden));
+    e.currentTarget.textContent = box.hidden ? 'Opciones avanzadas ▾' : 'Cerrar opciones ▴';
+  };
 
   $('#pivAll').addEventListener('click', () => {
     const pending = pendingPivots();
@@ -1343,12 +1607,13 @@ async function init() {
     showDetected();
     history.replaceState(null, '', location.pathname);
     startFromInput('Menú contextual');
-  } else {
-    await offerRestore();
   }
+  await offerRestore();
   await importInbox();
   updateCounts();
 }
 
 document.addEventListener('DOMContentLoaded', init);
-window.addEventListener('beforeunload', e => { if (state.running) { e.preventDefault(); e.returnValue = ''; } persistSession(); });
+window.addEventListener('beforeunload', e => { if (state.running) { e.preventDefault(); e.returnValue = ''; } flushSession(); });
+window.addEventListener('pagehide', () => flushSession());
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSession(); });

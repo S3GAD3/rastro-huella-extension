@@ -133,7 +133,14 @@ export async function vxTwitter(u, ctx) {
 /* ---------- Instagram: página pública del perfil (instagram.com/usuario/) ----------
    La API web_profile_info responde 404 o user:null a peticiones anónimas o limitadas aunque la
    cuenta exista. Por eso su negativa no se acepta sola: se contrasta con la página del perfil. */
-const IG_TITLE = /^(.*?)\s*\(@([A-Za-z0-9._]{1,30})\)\s*[•·|-]/;
+const IG_TITLE = /^(.*?)\s*\(@([A-Za-z0-9._]{1,30})\)(?:\s*[•·|–—-]|\s*$)/;
+export function igPathMatches(url, alias) {
+  try {
+    const x = new URL(url);
+    return x.protocol === 'https:' && /^(?:www\.|m\.)?instagram\.com$/i.test(x.hostname)
+      && x.pathname.replace(/\/$/, '').toLowerCase() === '/' + alias.toLowerCase();
+  } catch { return false; }
+}
 const IG_NF = /^(Page not found|P[aá]gina no encontrada|Content not found|Contenido no encontrado)\b/i;
 const igCount = (desc, words) => {
   const m = String(desc || '').match(new RegExp(`([\\d.,]+\\s*(?:[KkMm]|mil|mill\\.?)?)\\s+(?:${words})`, 'i'));
@@ -143,21 +150,21 @@ export function instagramPageParse(html, url, u, title) {
   const h = html || '';
   if (WALL.test(url || '')) return UNK('Instagram redirige al inicio de sesión: verifica en pestaña');
   const t = String(title || U.title(h) || '').trim();
+  if (url && !igPathMatches(url, u)) return UNK('Instagram redirigió a otra ruta');
   if (IG_NF.test(t)) return NF('Instagram indica que la página no está disponible');
   const og = U.meta(h, 'og:title') || '';
-  const m = og.match(IG_TITLE) || t.replace(/^\(\d+\)\s*/, '').match(IG_TITLE);
+  const m = og.trim().match(IG_TITLE) || t.replace(/^\(\d+\)\s*/, '').match(IG_TITLE);
   if (!m) return UNK('Página de Instagram sin datos del perfil (muro de acceso o límite): verifica en pestaña');
   if (m[2].toLowerCase() !== String(u).toLowerCase()) return UNK('Instagram muestra un perfil con otro alias');
   const desc = U.meta(h, 'og:description') || U.meta(h, 'description') || '';
-  const id = (h.match(/profilePage_(\d{3,25})/) || h.match(/"profile_id":"(\d{3,25})"/) || h.match(/"user_id":"(\d{3,25})"/) || [])[1] || null;
+  const id = (h.match(/profilePage_(\d{3,25})/) || [])[1] || null;
   const bio = (desc.match(/[-–]\s*(?:See Instagram photos and videos from|Ver fotos y v[ií]deos de Instagram de)[^)]*\)\s*:?\s*([\s\S]*)$/i) || [])[1];
   return OK({
     displayName: m[1].trim() || null, username: m[2], bio: bio ? bio.replace(/^["“]|["”]$/g, '').trim() || null : null,
     avatar: U.safeUrl(U.meta(h, 'og:image')),
     url: `https://www.instagram.com/${m[2]}/`,
-    verified: /"is_verified":true/.test(h) ? 'Verificada' : null,
     extra: {
-      'ID numérico': id,
+      'Método': 'Alias exacto en el título del perfil', 'ID numérico': id,
       'Seguidores (texto)': igCount(desc, 'Followers|seguidores'), 'Seguidos (texto)': igCount(desc, 'Following|seguidos'),
       'Publicaciones (texto)': igCount(desc, 'Posts|publicaciones'), 'Descripción Open Graph': desc || null
     }

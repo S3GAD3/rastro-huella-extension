@@ -2,7 +2,7 @@
 
 **Investigación de huella digital por nombre de usuario y correo electrónico**
 
-Extensión para Chrome y Edge · Manifest V3 · Versión **0.11.1** · Licencia MIT  
+Extensión para Chrome y Edge · Manifest V3 · Versión **0.11.2** · Licencia MIT  
 Creada por [S3GAD3](https://github.com/S3GAD3) · [Kit RASTRO](https://s3gad3.github.io/Osint-s3gad3/)
 
 RASTRO HUELLA reúne en una sesión las cuentas, menciones y enlaces que aparecen al consultar un alias o un correo. Permite comparar perfiles, registrar comprobaciones manuales y exportar un informe que identifica la consulta de origen de cada hallazgo.

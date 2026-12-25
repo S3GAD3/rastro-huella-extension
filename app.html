@@ -16,7 +16,7 @@
   </div>
   <div class="pills">
     <span class="pill">▣ Consultas desde este equipo</span>
-    <span class="pill">Base sin API · enriquecimiento opcional</span>
+    <span class="pill">Sin claves obligatorias</span>
     <span class="pill">Consultas de fuentes públicas</span>
     <span class="pill ver" id="ver"></span>
   </div>
@@ -24,19 +24,32 @@
 
 <section class="searchbar">
   <div class="row main">
-    <input id="q" placeholder="Usuario, @usuario, URL de perfil o correo · varios separados por comas o espacios" autocomplete="off" spellcheck="false" autofocus aria-label="Identificador a buscar">
+    <select id="scope" aria-label="Alcance de búsqueda">
+      <option value="all">Fuentes activas</option>
+      <option value="social">Redes sociales</option>
+      <option value="instagram">Solo Instagram</option>
+    </select>
+    <input id="q"  placeholder="Usuario, @usuario, URL de perfil o correo · varios separados por comas o espacios" autocomplete="off" spellcheck="false" autofocus aria-label="Identificador a buscar">
     <input id="exp" placeholder="Expediente / referencia" autocomplete="off" spellcheck="false">
     <button id="go" class="primary">Buscar</button>
     <button id="stop" class="ghost" disabled>Detener</button>
     <button id="reset" class="ghost" title="Vaciar resultados e iniciar una sesión nueva">Nueva sesión</button>
   </div>
-  <div class="row opts">
-    <span id="detected" class="detected"></span>
+  <div class="row quick">
+    <span id="detected" class="detected" aria-live="polite"></span>
+    <span id="coverage"></span>
+    <label><input id="optIgSession" type="checkbox"> Usar sesión para alias de Instagram</label>
+    <button class="mini ghost" id="settingsToggle" aria-expanded="false" aria-controls="advanced">Opciones avanzadas ▾</button>
+  </div>
+  <div class="row opts" id="advanced" hidden>
     <label><input type="checkbox" id="optAvatars"> Cargar avatares</label>
     <label title="FxTwitter / vxTwitter (X/Twitter) reciben el identificador consultado"><input type="checkbox" id="optThird"> Fuentes de terceros</label>
     <label title="Hudson Rock (infostealers), XposedOrNot y LeakCheck (filtraciones públicas). Reciben el correo o el usuario consultado. No se descargan contraseñas."><input type="checkbox" id="optLeaks"> Filtraciones e infostealers (terceros)</label>
     <label title="Correo → nombre, foto de perfil, portada y GAIA ID de la cuenta Google. Se ejecuta en una pestaña de fondo con la sesión de Google de este navegador: inicia sesión con una CUENTA DE INVESTIGACIÓN. Google registra la consulta en esa cuenta; el titular del correo no recibe aviso."><input type="checkbox" id="optGoogle"> Google por correo (sesión)</label>
     <label title="Busca hasta tres alias derivados del correo; no demuestra asociación"><input type="checkbox" id="optDerived"> Explorar alias del correo</label>
+    <label class="opt-strong" title="Instagram (datos completos, ID y foto), Vinted y comprobaciones de correo en Instagram, Snapchat, Amazon.es, X y Pinterest se ejecutan dentro de la web de cada plataforma, en una pestaña de fondo, con las cookies de este navegador. Usa un perfil de navegador con CUENTAS DE INVESTIGACIÓN. No se envían códigos ni se inician recuperaciones."><input type="checkbox" id="optSiteTab"> Consultas dentro de la plataforma (pestaña)</label>
+    <label title="Busca el correo literal en Google (o Bing si Google pide verificación) en una pestaña del navegador y guarda las páginas cuyo fragmento lo contiene"><input type="checkbox" id="optMentions"> Menciones del correo en buscadores</label>
+    <label title="Tras una consulta por correo, busca como usuario los alias confirmados por las fuentes (Gravatar, GitHub, Duolingo…), nunca los inventados. Máximo 3."><input type="checkbox" id="optChain"> Buscar alias confirmados del correo</label>
     <label title="Busca automáticamente hasta 5 identificadores descubiertos"><input type="checkbox" id="optAuto"> Pivoteo automático</label>
     <label title="Las fuentes que bloquean (403, 429, Cloudflare) se abren en una pestaña de fondo de tu navegador, se leen y se cierran. Usa la sesión y las cookies de este navegador."><input type="checkbox" id="optTab"> Verificar bloqueados en pestaña</label>
     <label title="Máximo de perfiles candidatos a contrastar por fuente de correo">Candidatos por correo <select id="optEmailLimit"><option>5</option><option selected>10</option><option>20</option><option>30</option></select></label>
@@ -61,12 +74,13 @@
 </nav>
 
 <main>
-  <p class="method-note">Encontrado indica una huella pública, no identidad acreditada. Los controles fallidos, bloqueos y respuestas ambiguas quedan indeterminados. </p>
+  <p class="method-note">Encontrado indica una huella pública, no identidad acreditada. Los bloqueos quedan pendientes. Cada servicio consultado recibe el identificador o su huella. </p>
   <!-- RESULTADOS -->
   <section class="tab active" id="tab-res">
     <div class="tiles" id="filter" role="toolbar" aria-label="Filtrar resultados">
       <button data-f="rel" class="active t-rel"><b id="cRel">0</b><span>Relevantes</span></button>
-      <button data-f="linked" class="t-linked" title="Cuentas con vínculo alto o medio con el objetivo"><b id="cLinked">0</b><span>Con vínculo</span></button>
+      <button data-f="found" class="t-linked"><b id="foundTotal">0</b><span>Localizados</span></button>
+      <button data-f="linked"  class="t-linked" title="Cuentas con vínculo alto o medio con el objetivo"><b id="cLinked">0</b><span>Con vínculo</span></button>
       <button data-f="alias" class="t-alias" title="Existe una cuenta con ese alias, pero nada la relaciona aún con el objetivo"><b id="cAlias">0</b><span>Solo alias</span></button>
       <button data-f="info" class="t-info" title="Filtraciones, infostealers, archivo, dominio y aportaciones"><b id="cInfo">0</b><span>Inteligencia</span></button>
       <button data-f="unknown" class="t-unknown" title="Bloqueos, sesión o respuestas ambiguas: requieren tu comprobación"><b id="cUnk">0</b><span>Requieren acción</span></button>
@@ -80,7 +94,15 @@
         <button data-v="table">☰ Tabla</button>
       </div>
       <div class="btnrow tight"><button id="tabAll" class="ghost tabbtn" hidden>⟳ Verificar bloqueados en pestaña</button>
-      <input id="ftext" placeholder="Filtrar por texto…" spellcheck="false"></div>
+      <select id="queryFilter" aria-label="Filtrar por consulta"><option value="">Todas las consultas</option></select>
+      <input type="search" id="ftext" aria-label="Filtrar resultados" placeholder="Plataforma, nombre, ID…" spellcheck="false">
+      <button class="ghost mini" id="clearFilters">Limpiar filtros</button></div>
+    </div>
+    <div class="row outputbar">
+      <b id="visibleCount" role="status">Sin resultados</b>
+      <button class="mini" id="csvView">CSV filtrado</button>
+      <button class="mini" id="showReport">Informe completo</button>
+      <button class="mini" id="quickZip">Paquete ZIP completo</button>
     </div>
     <div id="resultsTable" hidden></div>
     <div id="results" data-filter="rel"></div>
@@ -138,7 +160,7 @@
     </div>
     <div class="panel">
       <h2>Búsquedas manuales</h2>
-      <p class="muted">Enlaces que solo se abren al pulsarlos. Al abrir uno queda registrado; marca después si no dio resultado o añade el hallazgo. Todo figura en el informe como diligencia del investigador.</p>
+      <p class="muted">Enlaces que solo se abren al pulsarlos. Al abrir uno queda registrado; marca después si no dio resultado o añade el hallazgo. Todo figura en el informe como actuación del investigador.</p>
       <div id="manual"><p class="muted">Lanza una búsqueda para generar los enlaces.</p></div>
     </div>
     <div class="panel">
@@ -152,6 +174,15 @@
     </div></section>
 
   <section class="tab" id="tab-ext">
+    <div class="panel">
+      <h2>Claves de API del investigador</h2>
+      <p class="muted">Opcionales. Se guardan solo en este navegador, no se incluyen en la sesión, los informes ni las exportaciones, y no aparecen en la trazabilidad. Con una clave guardada, su fuente se consulta en cada búsqueda por correo.</p>
+      <form id="keysForm" class="keys">
+        <label class="fl">Have I Been Pwned (filtraciones verificadas y pegados) <input id="keyHibp" type="password" autocomplete="off" placeholder="hibp-api-key"></label>
+        <label class="fl">Hunter.io (páginas públicas donde aparece el correo) <input id="keyHunter" type="password" autocomplete="off" placeholder="clave de API de Hunter"></label>
+        <div class="btnrow"><button type="submit" class="primary">Guardar claves</button><button type="button" id="keysClear" class="ghost">Borrar claves</button><span id="keysState" class="muted"></span></div>
+      </form>
+    </div>
     <div class="panel">
       <h2>Enriquecimiento por correo · OSINT Industries</h2>
       <p class="external-note">Opcional: requiere una clave propia con acceso API y créditos. Al pulsar Consultar se envía el correo a OSINT Industries y puede consumirse saldo. No se activa con Buscar ni con el pivoteo. Los módulos premium están desactivados.</p>
@@ -221,6 +252,11 @@
 
   <!-- HISTORIAL -->
   <section class="tab" id="tab-his">
+    <div class="panel">
+      <div class="toolbar"><h2>Sesiones guardadas</h2><button id="sesClean" class="ghost" title="Borra capturas y fotos que no pertenecen a ninguna sesión guardada">Limpiar datos sin sesión</button></div>
+      <p class="muted">Cada consola guarda su sesión por separado, con resultados, capturas y fotos. Siguen en este navegador hasta que las elimines aquí o vacíes la sesión.</p>
+      <div id="sessions"></div>
+    </div>
     <div class="toolbar"><p class="muted">Consultas guardadas en este navegador (solo identificador, tipo, expediente, hora y recuento; nunca los perfiles).</p><button id="hisClear" class="ghost danger">Borrar historial</button></div>
     <div class="tablewrap"><table class="grid" id="history"><thead><tr><th>Hora (UTC)</th><th>Tipo</th><th>Identificador</th><th>Expediente</th><th>Encontrados</th><th></th></tr></thead><tbody></tbody></table></div>
   </section>
@@ -229,7 +265,17 @@
   <section class="tab" id="tab-src">
     <div class="toolbar"><p class="muted">Fuentes disponibles, método y fiabilidad de la detección. Desactiva las que no quieras consultar.</p>
       <div class="btnrow"><span id="srcCount" class="muted"></span><button id="srcAll" class="ghost">Activar todas</button><button id="srcReliable" class="ghost">Solo fiabilidad alta/media</button><button id="srcNone" class="ghost">Desactivar todas</button></div></div>
-    <div class="tablewrap"><table class="grid" id="sources"><thead><tr><th></th><th>Fuente</th><th>Tipo</th><th>Categoría</th><th>Fiabilidad</th><th>Método</th><th>Endpoint</th></tr></thead><tbody></tbody></table></div>
+    <div class="panel">
+      <h2>Autocomprobación de fuentes</h2>
+      <p class="muted">Introduce un correo y un usuario de control que sepas registrados en muchas plataformas (cuentas de trabajo). Se consultan todas las fuentes activas sin tocar la sesión ni el informe: <b>Responde</b> = funciona; <b>No encontrado</b> = funciona, pero la cuenta de control no está ahí (o la fuente falla); <b>Requiere acción</b> = bloqueada o rota. El resultado se muestra en la columna Estado.</p>
+      <div class="row diag">
+        <input id="diagEmail" type="email" autocomplete="off" placeholder="Correo de control">
+        <input id="diagUser" autocomplete="off" spellcheck="false" placeholder="Usuario de control">
+        <button id="diagRun" class="primary">Ejecutar autocomprobación</button><button id="diagStop" class="ghost" disabled>Detener</button>
+      </div>
+      <p id="diagState" class="muted" role="status"></p>
+    </div>
+    <div class="tablewrap"><table class="grid" id="sources"><thead><tr><th></th><th>Fuente</th><th>Tipo</th><th>Categoría</th><th>Fiabilidad</th><th>Estado (autocomprobación)</th><th>Método</th><th>Endpoint</th></tr></thead><tbody></tbody></table></div>
   </section>
 
   <!-- AYUDA -->
@@ -260,6 +306,19 @@
         <li><b>Menú contextual</b> en cualquier web: «añadir esta página a la investigación» o «añadir la selección como evidencia». El icono de la extensión muestra cuántas capturas esperan revisión.</li>
         <li>Todo lo aportado a mano queda marcado como <b>manual</b> o <b>captura</b>, conserva el resultado automático previo y figura en el informe, los CSV y el paquete ZIP.</li>
       </ul>
+      <h2>Búsqueda y exportación · 0.11.2</h2>
+      <p>Selecciona <b>Solo Instagram</b> para comprobar un alias o una URL de perfil. <b>Redes sociales</b> limita la consulta a esa categoría. Ambos modos desactivan los pivotes automáticos. Para correos, vuelve a <b>Fuentes activas</b>.</p>
+      <p>Usa <b>Localizados</b> para ver las cuentas y filtra por consulta si trabajas con varios objetivos. <b>CSV filtrado</b> guarda la selección. El informe y el ZIP abarcan toda la sesión.</p>
+      <p>Un HTTP 429 deja pendiente la comprobación. El alias exacto en Instagram sustituye al control aleatorio. La coincidencia no demuestra titularidad.</p>
+      <h2>Opciones adicionales</h2>
+      <ul>
+        <li><b>Usar sesión para alias de Instagram</b> (activada por defecto): las consultas a Instagram llevan las cookies de tu sesión de Instagram en este navegador. Sin sesión, Instagram oculta cuentas que existen.</li>
+        <li><b>Consultas dentro de la plataforma</b>: Instagram (ID, foto y datos completos con la misma secuencia que RASTRO Social-ID), Vinted y el registro del correo en Instagram, Snapchat, Amazon.es, X y Pinterest se ejecutan desde una pestaña de la propia web, con las cookies del navegador. Usa cuentas de investigación.</li>
+        <li><b>Fotos</b>: se guarda una copia local al encontrarlas (las URL de Instagram y TikTok caducan y solo se sirven con su Referer).</li>
+        <li><b>Correo</b>: menciones automáticas en buscadores, alias confirmados buscados como usuario, Imgur, y claves opcionales de HIBP y Hunter.</li>
+        <li><b>Autocomprobación</b> en Fuentes y <b>lector de URL</b> en Identificadores (Wallapop, Wikiloc, iVoox…).</li>
+        <li>25 fuentes nuevas con uso en España: Rankia, Burbuja.info, HTCMania, eBay, Vinted, Strava, Garmin, Tripadvisor, Tinder, LinkedIn, Threads, OnlyFans, Stripchat, Pornhub, XVideos, xHamster, BIGO, Picsart, VSCO, AniList, MyAnimeList, Quora, Academia.edu, Xbox y PlayStation. Wayback incluye Fotolog y Taringa.</li>
+      </ul>
       <h2>Fuentes nuevas en la 0.9</h2>
       <ul>
         <li><b>Correo</b>: Gravatar ampliado (perfil heredado con cuentas verificadas y sus alias), keys.openpgp.org (correo verificado), Microsoft (cuenta personal o Entra ID), Adobe, Chess.com, LastPass, Mail.ru, registro del dominio (RDAP) y TXT/SPF/DMARC.</li>
@@ -269,7 +328,7 @@
       <h2>Vínculo con el objetivo</h2>
       <ul>
         <li><b class="s-found">VÍNCULO ALTO</b>: correo público exacto contrastado o enlaces recíprocos entre perfiles. No acredita la identidad civil.</li>
-        <li><b class="s-unknown">VÍNCULO MEDIO</b>: coincidencia de nombre completo o avatar similar. Son indicios que requieren revisión.</li>
+        <li><b class="s-unknown">VÍNCULO MEDIO</b>: cuenta que un servicio (por ejemplo, Google) asocia al correo, coincidencia de nombre completo o avatar similar. Son indicios que requieren revisión.</li>
         <li><b class="s-notfound">SOLO ALIAS</b>: existe una cuenta con ese alias, pero nada la relaciona con el objetivo. Puede ser otra persona.</li>
       </ul>
       <p>El pivoteo automático solo sigue identificadores encontrados en perfiles; los alias derivados del correo se buscan únicamente si lo pides.</p>

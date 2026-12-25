@@ -2,6 +2,10 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Versionado [SemVer](https://semver.org/lang/es/): mientras la versión sea 0.x, cualquier versión menor puede cambiar criterios de detección.
 
+## [0.11.2] - 2026-12-25
+
+- Textos de interfaz e informes con lenguaje neutro de investigación en fuentes abiertas.
+
 ## [0.8.1] - 2026-11-05
 ### Corregido
 - **Instagram: falsos «No encontrado».** La API `web_profile_info` responde 404 o `user: null` a peticiones anónimas o limitadas aunque la cuenta exista. Esa negativa ya no se acepta sola: se comprueba la página `instagram.com/{usuario}/` (Open Graph: nombre, alias, foto, ID numérico y recuentos).

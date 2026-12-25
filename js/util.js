@@ -102,6 +102,8 @@ export function hostOf(u) {
 }
 
 const HOST_PLATFORM = {
+  'mastodon.world': 'Mastodon', 'mas.to': 'Mastodon', 'fosstodon.org': 'Mastodon',
+  'masto.es': 'Mastodon', 'mastodon.online': 'Mastodon', 'mstdn.social': 'Mastodon', 'infosec.exchange': 'Mastodon',
   'twitter.com': 'X', 'x.com': 'X', 'instagram.com': 'Instagram', 'github.com': 'GitHub', 'gitlab.com': 'GitLab',
   'tiktok.com': 'TikTok', 't.me': 'Telegram', 'telegram.me': 'Telegram', 'facebook.com': 'Facebook', 'fb.com': 'Facebook',
   'twitch.tv': 'Twitch', 'youtube.com': 'YouTube', 'reddit.com': 'Reddit', 'old.reddit.com': 'Reddit',
@@ -139,6 +141,7 @@ export function urlToHandle(raw) {
   const after = (...keys) => (keys.includes(first) ? second : null);
   let h;
   switch (platform) {
+    case 'Instagram': h = seg.length === 1 && !/^(accounts|direct|challenge|oauth|developer|tv|emails)$/i.test(first) ? first : null; break;
     case 'Reddit': h = after('user', 'u'); break;
     case 'LinkedIn': h = after('in'); break;
     case 'YouTube': h = first.startsWith('@') ? first.slice(1) : after('c', 'user'); break;
